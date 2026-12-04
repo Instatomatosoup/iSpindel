@@ -2,8 +2,8 @@
 
 > Gärüberwachung für Hobbybrauer: Eine iSpindel misst im Keller, ein Einplatinenrechner sammelt und filtert die Daten, eine Weboberfläche zeigt Live-Diagramme, und am Ende der Gärung gibt es einen Report.
 
-**Status:** 🟡 Phase 0, Planung und digitale iSpindel
-**Sprache:** Elixir / Erlang-OTP
+**Status:** 🟡 Phase 0: Projekt-Setup erledigt, digitale iSpindel in Arbeit
+**Sprache:** Rust (Edition 2024)
 **Lizenz:** _TBD (z. B. MIT oder Apache-2.0)_
 
 ---
@@ -12,18 +12,20 @@
 
 1. [Projektidee](#projektidee)
 2. [Ziele & Lernziele](#ziele--lernziele)
-3. [Architektur](#architektur)
-4. [Komponenten](#komponenten)
-5. [Hardware](#hardware)
-6. [Software & Werkzeuge](#software--werkzeuge)
-7. [Datenformat der iSpindel](#datenformat-der-ispindel)
-8. [Netzwerk im Keller](#netzwerk-im-keller)
-9. [Fachliches: Brau- und Messgrundlagen](#fachliches-brau--und-messgrundlagen)
-10. [Komponente 1: Digitale iSpindel](#komponente-1-digitale-ispindel)
-11. [Roadmap](#roadmap)
-12. [Entscheidungen (Decision Log)](#entscheidungen-decision-log)
-13. [Offene Fragen](#offene-fragen)
-14. [Lernressourcen](#lernressourcen)
+3. [Schnellstart](#schnellstart)
+4. [Architektur](#architektur)
+5. [Komponenten](#komponenten)
+6. [Hardware](#hardware)
+7. [Software & Werkzeuge](#software--werkzeuge)
+8. [Datenformat der iSpindel](#datenformat-der-ispindel)
+9. [Netzwerk im Keller](#netzwerk-im-keller)
+10. [Fachliches: Brau- und Messgrundlagen](#fachliches-brau--und-messgrundlagen)
+11. [Komponente 1: Digitale iSpindel](#komponente-1-digitale-ispindel)
+12. [Roadmap](#roadmap)
+13. [Entscheidungen (Decision Log)](#entscheidungen-decision-log)
+14. [Offene Fragen](#offene-fragen)
+15. [Lernressourcen](#lernressourcen)
+16. [Projektstruktur](#projektstruktur)
 
 ---
 
@@ -46,20 +48,46 @@ Die **iSpindel** ist ein schwimmender digitaler Aräometer (Bierspindel) auf ESP
 - [ ] Gärende automatisch erkennen und benachrichtigen
 - [ ] Abschlussreport als PDF
 
+## Schnellstart
+
+Voraussetzung: Rust-Toolchain über [rustup](https://rustup.rs/) installiert.
+
+Server und Simulator sind zwei getrennte Programme im selben Workspace. Sie laufen parallel, jeweils in einem eigenen Terminal:
+
+```bash
+# Terminal 1: Server (Keller-Station)
+cargo server
+
+# Terminal 2: digitale iSpindel
+cargo sim
+```
+
+`cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help`.
+
+Weitere nützliche Befehle:
+
+```bash
+cargo build --workspace          # alles bauen
+cargo test --workspace           # alle Tests
+cargo clippy --workspace         # Linter
+cargo fmt --all                  # formatieren
+RUST_LOG=debug cargo server      # ausführlicheres Logging
+```
+
 ## Architektur
 
 ```mermaid
 flowchart LR
     subgraph Keller["🏚️ Gärkeller (kein WLAN)"]
         S1["iSpindel<br/>(ESP8266)"]
-        S2["Digitale iSpindel<br/>(Simulator, Phase 0)"]
+        S2["spindel-sim<br/>(digitale iSpindel, Phase 0)"]
         subgraph Pi["Einplatinenrechner (Raspberry Pi)"]
-            AP["WLAN Access Point<br/>hostapd / Nerves VintageNet"]
-            ING["Ingest<br/>HTTP-Endpunkt"]
-            PROC["Verarbeitung<br/>Kalibrierung · Filter · Kalman"]
-            DB[("SQLite")]
-            WEB["Phoenix LiveView<br/>Dashboard"]
-            REP["Report<br/>Typst → PDF"]
+            AP["WLAN Access Point<br/>hostapd / NetworkManager"]
+            ING["ingest<br/>HTTP-Endpunkt (axum)"]
+            PROC["processing<br/>Kalibrierung · Filter · Kalman"]
+            DB[("SQLite<br/>(sqlx)")]
+            WEB["web<br/>Dashboard (Technik offen)"]
+            REP["report<br/>PDF (Technik offen)"]
         end
     end
 
@@ -68,23 +96,26 @@ flowchart LR
     ING --> PROC --> DB
     DB --> WEB
     DB --> REP
-    WEB -- "WebSocket" --> B["💻 Browser"]
+    WEB -- "HTTP / Live-Updates" --> B["💻 Browser"]
     Pi -. "optional: Ethernet / Powerline / LoRa" .-> UP["☁️ Server oben / Tailscale"]
 ```
 
 > Phase 0 läuft komplett auf dem MacBook: Die digitale iSpindel schickt ihre Daten an `localhost`, genau so, wie es später die echte Spindel über das Keller-WLAN tut. Das Hauptprogramm merkt keinen Unterschied.
 
+Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einheiten, Kalibrierpolynom), liegt in der gemeinsamen Library `garwerk-core`. So können beide Seiten nicht auseinanderlaufen.
+
 ## Komponenten
 
-| Komponente | Aufgabe | Technik | Status |
-|---|---|---|---|
-| `spindel_sim` | Digitale iSpindel: simuliert eine Gärung und sendet Messwerte | Rust, JSON | 🟡 in Planung |
-| `garwerk` (Ingest) | Messwerte per HTTP empfangen und validieren | Rust, JSON, Async | ⚪ offen |
-| `garwerk` (Verarbeitung) | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
-| `garwerk` (Speicher) | Messreihen und Sude speichern | SQLite | ⚪ offen |
-| `garwerk` (Web) | Live-Dashboard | Webassambly? | ⚪ offen |
-| `garwerk` (Report) | Abschlussreport der Gärung | ... | ⚪ offen |
-| `firmware` | Image für den Pi | ... | ⚪ offen |
+| Komponente | Crate / Modul | Aufgabe | Technik | Status |
+|---|---|---|---|---|
+| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (SG/°P), Kalibrierpolynom | Rust, serde | 🟡 Gerüst |
+| Digitale iSpindel | `spindel-sim` (bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gerüst |
+| Ingest | `garwerk::ingest` | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
+| Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
+| Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | ⚪ offen |
+| Web | `garwerk::web` | Live-Dashboard | _offen_ | ⚪ offen |
+| Report | `garwerk::report` | Abschlussreport der Gärung | _offen_ | ⚪ offen |
+| Deployment | – | Pi einrichten, Binary cross-compilen und ausrollen | _offen_ | ⚪ offen |
 
 ## Hardware
 
@@ -101,10 +132,38 @@ flowchart LR
 ### Keller-Station
 | Teil | Zweck | Notiz |
 |---|---|---|
-| Raspberry Pi (Modell TBD: Zero 2 W / 4 / 5) | Server + Access Point | Nerves-Unterstützung prüfen |
+| Raspberry Pi (Modell TBD: Zero 2 W / 4 / 5) | Server + Access Point | läuft mit Raspberry Pi OS, Rust-Binary per Cross-Compile |
 | microSD-Karte | Speicher | |
 | Netzteil | | |
 | _optional:_ Powerline / LoRa-Module | Verbindung nach oben | siehe [Offene Fragen](#offene-fragen) |
+
+## Software & Werkzeuge
+
+### Rust-Crates
+
+Alle Versionen werden zentral in `[workspace.dependencies]` im Wurzel-[`Cargo.toml`](Cargo.toml) gepflegt.
+
+| Crate | Wofür | Genutzt in |
+|---|---|---|
+| `tokio` | Async-Runtime (ein Task pro simulierter Spindel, Server) | sim, server |
+| `axum` | HTTP-Server / Routing | server |
+| `sqlx` (SQLite, gebündelt) | Datenbankzugriff und Migrationen | server |
+| `chrono` | Zeitstempel (die Spindel sendet keinen, der Server setzt ihn) | server |
+| `reqwest` (nur HTTP, ohne TLS) | HTTP-Client, sendet das iSpindel-JSON | sim |
+| `serde`, `serde_json` | (De-)Serialisierung des Payloads | alle |
+| `toml` | Konfigurationsdateien | sim, server |
+| `clap` | Kommandozeilen-Argumente | sim, server |
+| `humantime` | Dauern wie `10d` oder `15m` in Config und CLI | sim |
+| `rand`, `rand_distr` | Messrauschen, Ausreißer | sim |
+| `thiserror` | Fehlertypen in Libraries | core, server |
+| `anyhow` | Fehlerbehandlung in den Binaries | sim, server |
+| `tracing`, `tracing-subscriber` | Logging | sim, server |
+
+> Solange ein Crate noch nicht im Code verwendet wird, meldet Cargo `unused dependency`. Diese Warnungen verschwinden, sobald die Module implementiert sind.
+
+### Werkzeuge
+- `rustup`, `cargo`, `clippy`, `rustfmt`
+- _später:_ Cross-Compile für den Pi (z. B. `cross` oder `cargo-zigbuild`, noch offen)
 
 ## Datenformat der iSpindel
 
@@ -131,12 +190,12 @@ Die iSpindel kann per HTTP ein JSON-Objekt an einen frei konfigurierbaren Server
 | `interval` | Sendeintervall in Sekunden (dazwischen Deep Sleep) |
 | `RSSI` | WLAN-Signalstärke |
 
-> ⚠️ Die echte Spindel sendet **keinen Zeitstempel**, den setzt der Empfänger. 
+> ⚠️ Die echte Spindel sendet **keinen Zeitstempel**, den setzt der Empfänger.
 
 ## Netzwerk im Keller
 
 - Die iSpindel kann **kein** echtes Ad-hoc-Netz (IBSS). Sie ist ein normaler WLAN-Client.
-- Deshalb wird der Pi zum **Access Point**: unter Raspberry Pi OS mit `hostapd` + `dnsmasq`, unter Nerves mit `VintageNet` (AP-Modus).
+- Deshalb wird der Pi zum **Access Point**, unter Raspberry Pi OS z. B. mit `hostapd` + `dnsmasq` oder über NetworkManager.
 - Die Spindel wird im Konfigurationsmodus auf dieses WLAN und die Server-Adresse des Pi eingestellt.
 - _TODO: SSID, IP-Bereich und Port festlegen._
 
@@ -167,20 +226,23 @@ _Wird beim Lernen ergänzt._
 - [ ] **Ausreißer**: gelegentliche Fehlmessungen (Spindel angestoßen)
 - [ ] **Akku** entlädt sich langsam, RSSI schwankt
 - [ ] **Zeitraffer**: Eine Gärung von 10 Tagen soll in Minuten durchlaufen können
-- [ ] **Mehrere Spindeln** gleichzeitig (ein Prozess pro Spindel)
-- [ ] Konfigurierbar: Name, OG, FG, Dauer, Intervall, Zeitraffer, Rauschstärke
+- [ ] **Mehrere Spindeln** gleichzeitig (ein tokio-Task pro Spindel)
+- [ ] Konfigurierbar: Name, OG, FG, Dauer, Intervall, Zeitraffer, Rauschstärke (siehe [`sim.example.toml`](crates/spindel-sim/sim.example.toml))
 - [ ] Optional: Szenarien wie „Gärung bleibt hängen“ oder „Akku leer“ für Tests
 
-### Geplanter Aufbau (Elixir-Konzepte)
+### Aufbau
 
-| Baustein | Elixir-Konzept | Lerneffekt |
+| Baustein | Datei | Rust-Konzept |
 |---|---|---|
-| Gärmodell | reine Funktionen in einem Modul | funktionale Programmierung, gut testbar |
-| Eine Spindel | `GenServer` mit Timer (`Process.send_after`) | Zustand in Prozessen |
-| Mehrere Spindeln | `DynamicSupervisor` | Supervision, Fehlertoleranz |
-| Versand | HTTP-Client (`Req` oder Erlangs `:httpc`) | Abhängigkeiten / Erlang-Interop |
-| Start | Mix-Task, z. B. `mix spindel.run` | Tooling |
-| Tests | ExUnit + Doctests | Testkultur |
+| Payload, Einheiten, Kalibrierung | `garwerk-core/src/{payload,units,calibration}.rs` | serde-Structs, Newtypes, reine Funktionen |
+| Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen, gut testbar |
+| Rauschen, Ausreißer, Akku, RSSI | `spindel-sim/src/model/noise.rs` | `rand` / `rand_distr` |
+| Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit |
+| Eine Spindel | `spindel-sim/src/spindle.rs` | tokio-Task mit eigenem Zustand und `tokio::time::interval` |
+| Mehrere Spindeln | `spindel-sim/src/main.rs` | ein Task pro Spindel, Beenden mit Ctrl-C |
+| Versand | `spindel-sim/src/sender.rs` | `reqwest` (async HTTP POST) |
+| Konfiguration | `spindel-sim/src/config.rs` | TOML-Datei + `clap`-Overrides |
+| Tests | jeweils `#[cfg(test)]` und Doctests | `cargo test` |
 
 ### Notizen
 
@@ -189,41 +251,89 @@ _Platz für Gedanken während der Umsetzung._
 ## Roadmap
 
 - [ ] **Phase 0:** Doku, Setup, digitale iSpindel
-- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt) + Speicherung in SQLite
+  - [x] Cargo-Workspace mit `garwerk-core`, `spindel-sim`, `garwerk` angelegt
+  - [x] Abhängigkeiten festgelegt und eingetragen
+  - [x] README auf Rust umgestellt
+  - [ ] `garwerk-core`: Payload, Einheiten, Kalibrierung
+  - [ ] `spindel-sim`: Gärmodell, Spindel-Tasks, Versand
+- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx)
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
-- [ ] **Phase 3:** Live-Dashboard mit Phoenix LiveView
-- [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, Report mit Typst
-- [ ] **Phase 5:** Hardware: echte iSpindel, Pi als Access Point, Nerves-Firmware
+- [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
+- [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
+- [ ] **Phase 5:** Hardware: echte iSpindel, Pi als Access Point, Cross-Compile und Deployment
 - [ ] **Phase 6 (Extras):** Store-and-Forward nach oben, Temperatursteuerung, mehrere Gärbehälter
+
+## Entscheidungen (Decision Log)
+
+| Datum | Entscheidung | Begründung |
+|---|---|---|
+| 2026-12-04 | **Rust** statt Elixir | persönliche Wahl |
+| 2026-12-04 | **Cargo-Workspace** mit drei Crates: `garwerk-core` (lib), `spindel-sim` (bin), `garwerk` (bin) | Simulator und Server teilen Payload und Kalibrierung, lassen sich aber getrennt starten |
+| 2026-12-04 | **tokio** als Async-Runtime, **axum** als Web-Framework | Standard-Ökosystem, beide aus demselben Haus |
+| 2026-12-04 | **sqlx** mit SQLite (`sqlite-bundled`) | async, Migrationen eingebaut; gebündeltes SQLite erspart eine System-Bibliothek auf dem Pi |
+| 2026-12-04 | **reqwest ohne TLS** im Simulator | die iSpindel spricht reines HTTP; weniger Abhängigkeiten, einfacheres Cross-Compile |
+| 2026-12-04 | **chrono** für Zeitstempel | wird direkt von sqlx unterstützt |
+| 2026-12-04 | Web-Frontend und PDF-Generierung **vertagt** | wird vor Phase 3 bzw. 4 entschieden |
 
 ## Offene Fragen
 
-- [ ] Welcher Raspberry Pi? (Stromverbrauch, Nerves-Support, Preis)
-- [ ] Welche Rust Module für welche Aufgaben?
+- [ ] Welcher Raspberry Pi? (Stromverbrauch, Preis)
+- [x] ~~Welche Rust-Module für welche Aufgaben?~~ → siehe [Decision Log](#entscheidungen-decision-log)
+- [x] ~~Monorepo oder getrennte Projekte?~~ → Cargo-Workspace
 - [ ] Wie kommen die Daten aus dem Keller: nur lokal, Kabel/Powerline oder LoRa?
-- [ ] Gravity in °P oder SG als interne Einheit?
-- [ ] Monorepo (Umbrella-Projekt) oder getrennte Mix-Projekte?
+- [ ] Gravity in °P oder SG als interne Einheit? (Vorschlag: SG intern, °P nur zur Anzeige)
 - [ ] Kriterium für das Gärende?
+- [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
+- [ ] PDF-Report: womit? (z. B. Typst)
+- [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
 - [ ] _…_
 
 ## Lernressourcen
 
-- [Elixir – Getting Started](https://hexdocs.pm/elixir/introduction.html)
-- [Exercism – Elixir Track](https://exercism.org/tracks/elixir)
-- _Elixir in Action_ (Saša Jurić): OTP verständlich erklärt
-- [Phoenix Framework](https://www.phoenixframework.org/)
-- [Nerves Project](https://nerves-project.org/)
-- [Livebook](https://livebook.dev/)
+- [The Rust Programming Language („The Book“)](https://doc.rust-lang.org/book/)
+- [Rust by Example](https://doc.rust-lang.org/rust-by-example/)
+- [Exercism – Rust Track](https://exercism.org/tracks/rust)
+- [Tokio Tutorial](https://tokio.rs/tokio/tutorial)
+- [axum Dokumentation](https://docs.rs/axum)
+- [sqlx Dokumentation](https://docs.rs/sqlx)
 - [iSpindel (GitHub)](https://github.com/universam1/iSpindel)
-- [Typst](https://typst.app/)
 
-## Projektstruktur (geplant)
+## Projektstruktur
 
 ```
-garwerk/
+iSpindel/
+├── Cargo.toml                    # Workspace: Mitglieder, gemeinsame Versionen und Lints
+├── Cargo.lock
+├── .cargo/config.toml            # Aliase: `cargo server`, `cargo sim`
 ├── README.md
-├── docs/
-│   └── setup-macos.md
-├── spindel_sim/        # Komponente 1: digitale iSpindel
-└── garwerk/            # Hauptprogramm (später)
+├── docs/                         # lokale Referenzmaterialien (nicht versioniert)
+└── crates/
+    ├── garwerk-core/             # lib: gemeinsame Domänenlogik
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── payload.rs        # iSpindel-JSON
+    │       ├── units.rs          # SG <-> °P, ABV, Vergärungsgrad
+    │       └── calibration.rs    # Polynom Winkel <-> Dichte
+    ├── spindel-sim/              # bin: digitale iSpindel  →  cargo sim
+    │   ├── sim.example.toml
+    │   └── src/
+    │       ├── main.rs
+    │       ├── config.rs
+    │       ├── clock.rs          # Zeitraffer
+    │       ├── spindle.rs        # ein Task pro Spindel
+    │       ├── sender.rs         # HTTP POST
+    │       └── model/
+    │           ├── mod.rs
+    │           ├── fermentation.rs
+    │           └── noise.rs
+    └── garwerk/                  # bin: Server  →  cargo server
+        ├── migrations/           # sqlx-Migrationen
+        └── src/
+            ├── main.rs
+            ├── config.rs
+            ├── ingest/           # HTTP-Endpunkt (axum)
+            ├── processing/       # Filter, Kalman, Gärende
+            ├── storage/          # SQLite (sqlx)
+            ├── web/              # Dashboard
+            └── report/           # PDF-Report
 ```

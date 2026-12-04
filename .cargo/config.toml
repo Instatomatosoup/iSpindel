@@ -1,0 +1,4 @@
+# Kurzbefehle: `cargo server` und `cargo sim` (Argumente nach dem Befehl werden durchgereicht)
+[alias]
+server = "run -p garwerk --"
+sim = "run -p spindel-sim --"

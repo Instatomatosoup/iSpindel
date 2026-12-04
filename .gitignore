@@ -1,0 +1,13 @@
+docs/
+
+# Added by cargo
+
+/target
+
+# SQLite-Datenbanken (lokal)
+*.db
+*.db-shm
+*.db-wal
+
+# macOS
+.DS_Store
