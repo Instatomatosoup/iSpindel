@@ -1,6 +1,49 @@
-[package]
-name = "iSpindel"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+publish = false
 
-[dependencies]
+# Zentrale Versionsverwaltung: Crates referenzieren mit `foo.workspace = true`.
+[workspace.dependencies]
+# intern
+garwerk-core = { path = "crates/garwerk-core" }
+
+# Async & Netzwerk
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "signal", "net"] }
+axum = "0.8"
+# Nur HTTP, kein TLS: die iSpindel spricht reines HTTP, spart Abhängigkeiten und Cross-Compile-Ärger.
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+
+# Datenbank: SQLite gebündelt (kein System-libsqlite nötig, wichtig für den Pi)
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros", "chrono"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Serialisierung & Konfiguration
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+
+# CLI
+clap = { version = "4.6", features = ["derive"] }
+humantime = "2.4"
+
+# Simulation
+rand = "0.10"
+rand_distr = "0.6"
+
+# Fehler & Logging
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

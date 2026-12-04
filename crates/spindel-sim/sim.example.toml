@@ -1,0 +1,25 @@
+# Beispielkonfiguration für die digitale iSpindel (Format wird mit config.rs finalisiert)
+
+# Ziel: der garwerk-Server
+target_url = "http://127.0.0.1:8080/api/ispindel"
+
+# 1 = Echtzeit, 1440 = ein Tag pro Minute
+time_lapse = 1440
+
+[[spindle]]
+name = "iSpindel001"
+id = 1234567
+og_plato = 12.0
+fg_plato = 2.5
+duration = "10d"
+interval = "15m"
+noise = 1.0
+
+[[spindle]]
+name = "iSpindel002"
+id = 7654321
+og_plato = 16.0
+fg_plato = 4.0
+duration = "14d"
+interval = "15m"
+noise = 1.0
