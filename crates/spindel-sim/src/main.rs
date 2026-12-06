@@ -1,11 +1,5 @@
 //! `spindel-sim`: digitale iSpindel. Start: `cargo sim`
 
-mod clock;
-mod config;
-mod model;
-mod sender;
-mod spindle;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()

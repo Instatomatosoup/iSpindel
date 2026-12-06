@@ -108,9 +108,9 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 
 | Komponente | Crate / Modul | Aufgabe | Technik | Status |
 |---|---|---|---|---|
-| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (SG/°P), Kalibrierpolynom | Rust, serde | 🟡 Gerüst |
-| Digitale iSpindel | `spindel-sim` (bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gerüst |
-| Ingest | `garwerk::ingest` | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
+| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟡 Einheiten fertig |
+| Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gärkurve fertig |
+| Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
 | Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
 | Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | ⚪ offen |
 | Web | `garwerk::web` | Live-Dashboard | _offen_ | ⚪ offen |
@@ -205,6 +205,8 @@ _Wird beim Lernen ergänzt._
 
 - **Stammwürze (°Plato):** Massenanteil gelöster Stoffe in der Würze
 - **Spezifisches Gewicht (SG):** Dichte relativ zu Wasser, z. B. 1.048
+- **Umrechnung (Näherung):** `SG = 1 + P / (258.6 − (P / 258.2) · 227.1)` und `P = −616.868 + 1111.14·SG − 630.272·SG² + 135.997·SG³`. Faustregel: 1 °P ≈ 4 SG-Punkte (12 °P ≈ 1.048)
+- **Interne Einheit im Projekt:** °P (siehe Decision Log)
 - **Original Gravity / Final Gravity (OG/FG):** Dichte vor bzw. nach der Gärung
 - **Scheinbarer Vergärungsgrad:** `(OG − FG) / OG`, in °P gerechnet
 - **Alkohol (Näherung):** `ABV ≈ (OG − FG) × 131,25`, in SG gerechnet
@@ -219,7 +221,7 @@ _Wird beim Lernen ergänzt._
 ### Anforderungen
 
 - [ ] Verhält sich nach außen **wie eine echte iSpindel**: gleiches JSON, HTTP POST, konfigurierbare Ziel-URL
-- [ ] **Realistische Gärkurve**: Anlaufphase, starker Abfall, Abflachen gegen FG (z. B. als logistische Kurve)
+- [x] **Realistische Gärkurve**: Anlaufphase, starker Abfall, Abflachen gegen FG (modifizierte Gompertz-Funktion)
 - [ ] Physikalisch plausibel: Dichte wird über das Kalibrierpolynom in einen **Winkel** zurückgerechnet und gesendet
 - [ ] **Temperatur**: Grundtemperatur plus Erwärmung durch Gäraktivität
 - [ ] **Messrauschen**: stärker bei hoher Aktivität (CO₂-Bläschen bewegen die Spindel)
@@ -235,7 +237,7 @@ _Wird beim Lernen ergänzt._
 | Baustein | Datei | Rust-Konzept |
 |---|---|---|
 | Payload, Einheiten, Kalibrierung | `garwerk-core/src/{payload,units,calibration}.rs` | serde-Structs, Newtypes, reine Funktionen |
-| Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen, gut testbar |
+| Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen (Gompertz), gut testbar |
 | Rauschen, Ausreißer, Akku, RSSI | `spindel-sim/src/model/noise.rs` | `rand` / `rand_distr` |
 | Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit |
 | Eine Spindel | `spindel-sim/src/spindle.rs` | tokio-Task mit eigenem Zustand und `tokio::time::interval` |
@@ -246,7 +248,9 @@ _Wird beim Lernen ergänzt._
 
 ### Notizen
 
-_Platz für Gedanken während der Umsetzung._
+**Gärkurve** (`model/fermentation.rs`): modifizierte Gompertz-Funktion nach Zwietering et al. (1990), `y(t) = A · exp(−exp(μm·e/A · (λ − t) + 1))`. Sie ist so normiert, dass sie bei t = 0 exakt bei OG startet und sich FG asymptotisch nähert. Parameter: OG, FG, `lag` = λ (Schnittpunkt der Wendetangente mit der Startlinie) und `duration` (bis ca. 95 % vergoren). Der Wendepunkt (stärkste Gärung) liegt bei ca. 37 % Vergärung, danach folgt ein langer Auslauf. Daraus folgen die Abbaurate in °P/Tag und die normierte Gäraktivität (0–1). Die Aktivität treibt später Temperaturanstieg und Rauschen. Das Modell bekommt nur die Simulationszeit seit dem Anstellen und kennt keine echte Uhr.
+
+Kurve ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (Profil über die Konstanten in `examples/kurve.rs`).
 
 ## Roadmap
 
@@ -254,8 +258,10 @@ _Platz für Gedanken während der Umsetzung._
   - [x] Cargo-Workspace mit `garwerk-core`, `spindel-sim`, `garwerk` angelegt
   - [x] Abhängigkeiten festgelegt und eingetragen
   - [x] README auf Rust umgestellt
-  - [ ] `garwerk-core`: Payload, Einheiten, Kalibrierung
-  - [ ] `spindel-sim`: Gärmodell, Spindel-Tasks, Versand
+  - [x] `garwerk-core`: Einheiten (°P, SG, Vergärungsgrad, ABV)
+  - [ ] `garwerk-core`: Kalibrierung, Payload
+  - [x] `spindel-sim`: Gärkurve (modifizierte Gompertz-Funktion, Abbaurate, Aktivität)
+  - [ ] `spindel-sim`: Temperatur, Rauschen, Zeitraffer, Spindel-Tasks, Versand
 - [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx)
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
@@ -274,6 +280,9 @@ _Platz für Gedanken während der Umsetzung._
 | 2026-12-04 | **reqwest ohne TLS** im Simulator | die iSpindel spricht reines HTTP; weniger Abhängigkeiten, einfacheres Cross-Compile |
 | 2026-12-04 | **chrono** für Zeitstempel | wird direkt von sqlx unterstützt |
 | 2026-12-04 | Web-Frontend und PDF-Generierung **vertagt** | wird vor Phase 3 bzw. 4 entschieden |
+| 2026-12-06 | **°Plato** als interne Recheneinheit und primäre Anzeige (Diagramme, Report); SG nur ergänzend | manuell wird in °P gemessen; Vergärungsgrad wird in °P gerechnet |
+| 2026-12-06 | `spindel-sim` und `garwerk` als **lib + bin** | Logik testbar, `main.rs` bleibt schlanker Einstiegspunkt |
+| 2026-12-06 | Gärkurve als **modifizierte Gompertz-Funktion** (Zwietering et al., 1990) statt logistisch | Standard in der Gärungskinetik; asymmetrisch: früher Höhepunkt, langer Auslauf wie in echten Gärungen |
 
 ## Offene Fragen
 
@@ -281,7 +290,7 @@ _Platz für Gedanken während der Umsetzung._
 - [x] ~~Welche Rust-Module für welche Aufgaben?~~ → siehe [Decision Log](#entscheidungen-decision-log)
 - [x] ~~Monorepo oder getrennte Projekte?~~ → Cargo-Workspace
 - [ ] Wie kommen die Daten aus dem Keller: nur lokal, Kabel/Powerline oder LoRa?
-- [ ] Gravity in °P oder SG als interne Einheit? (Vorschlag: SG intern, °P nur zur Anzeige)
+- [x] ~~Gravity in °P oder SG als interne Einheit?~~ → °P, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Kriterium für das Gärende?
 - [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
 - [ ] PDF-Report: womit? (z. B. Typst)
@@ -314,10 +323,11 @@ iSpindel/
     │       ├── payload.rs        # iSpindel-JSON
     │       ├── units.rs          # SG <-> °P, ABV, Vergärungsgrad
     │       └── calibration.rs    # Polynom Winkel <-> Dichte
-    ├── spindel-sim/              # bin: digitale iSpindel  →  cargo sim
+    ├── spindel-sim/              # lib + bin: digitale iSpindel  →  cargo sim
     │   ├── sim.example.toml
     │   └── src/
-    │       ├── main.rs
+    │       ├── lib.rs
+    │       ├── main.rs           # nur Einstiegspunkt
     │       ├── config.rs
     │       ├── clock.rs          # Zeitraffer
     │       ├── spindle.rs        # ein Task pro Spindel
@@ -326,10 +336,11 @@ iSpindel/
     │           ├── mod.rs
     │           ├── fermentation.rs
     │           └── noise.rs
-    └── garwerk/                  # bin: Server  →  cargo server
+    └── garwerk/                  # lib + bin: Server  →  cargo server
         ├── migrations/           # sqlx-Migrationen
         └── src/
-            ├── main.rs
+            ├── lib.rs
+            ├── main.rs           # nur Einstiegspunkt
             ├── config.rs
             ├── ingest/           # HTTP-Endpunkt (axum)
             ├── processing/       # Filter, Kalman, Gärende

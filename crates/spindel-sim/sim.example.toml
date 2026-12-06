@@ -11,7 +11,8 @@ name = "iSpindel001"
 id = 1234567
 og_plato = 12.0
 fg_plato = 2.5
-duration = "10d"
+lag = "1d"          # Anlaufphase λ (Gompertz)
+duration = "10d"    # ab Anstellen bis ca. 95 % vergoren
 interval = "15m"
 noise = 1.0
 
@@ -20,6 +21,7 @@ name = "iSpindel002"
 id = 7654321
 og_plato = 16.0
 fg_plato = 4.0
+lag = "2d"
 duration = "14d"
 interval = "15m"
 noise = 1.0

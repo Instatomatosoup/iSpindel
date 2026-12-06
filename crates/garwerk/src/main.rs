@@ -1,12 +1,5 @@
 //! `garwerk`: Server der Keller-Station. Start: `cargo server`
 
-mod config;
-mod ingest;
-mod processing;
-mod report;
-mod storage;
-mod web;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
