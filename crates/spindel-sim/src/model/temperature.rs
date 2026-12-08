@@ -33,6 +33,8 @@
 //! - Keine Rückwirkung der Temperatur auf die Gärgeschwindigkeit
 //! - Sensor-Effekte der Spindel (Rauschen, Auflösung) gehören nach `noise.rs`
 
+use std::fmt;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 const SECS_PER_DAY: f64 = 86_400.0;
@@ -53,11 +55,24 @@ const HEAT_PER_KG_APPARENT_EXTRACT: f64 = 590_000.0 * 0.82;
 const MAX_SUBSTEP: Duration = Duration::from_secs(60);
 
 /// Hefetyp mit der in der eigenen Brauerei üblichen Gärtemperatur.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Typische Werte der Hefetypen (allgemeine Brauliteratur):
+///
+/// | | obergärig | untergärig |
+/// |---|---|---|
+/// | Gärtemperatur | 18–22 °C | 4–9 °C, teilweise bis 14 °C |
+/// | Gärdauer bis Gärende | 4 Tage bis 2 Wochen | 2 bis 6 Wochen (inkl. Nachgärung) |
+/// | Hefe | steigt auf, wird oben abgeschöpft | sinkt ab |
+/// | Beispiele | Altbier, Kölsch, Weizen, Ale | Pils, Helles, Märzen, Bock |
+///
+/// In der eigenen Brauerei: untergärig 14 °C, obergärig 21 °C (Standard-Sollwert).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 pub enum YeastType {
     /// Untergärig: 14 °C
+    #[serde(rename = "untergaerig")]
     BottomFermenting,
     /// Obergärig: 21 °C
+    #[serde(rename = "obergaerig")]
     TopFermenting,
 }
 
@@ -68,6 +83,26 @@ impl YeastType {
             Self::BottomFermenting => 14.0,
             Self::TopFermenting => 21.0,
         }
+    }
+
+    /// Typischer Gärtemperaturbereich in °C (siehe Tabelle oben).
+    ///
+    /// Dient nur als Plausibilitätsprüfung: Werte außerhalb sind erlaubt, die
+    /// Konfiguration gibt dann eine Warnung aus.
+    pub fn typical_temp_range_c(self) -> RangeInclusive<f64> {
+        match self {
+            Self::BottomFermenting => 4.0..=14.0,
+            Self::TopFermenting => 18.0..=22.0,
+        }
+    }
+}
+
+impl fmt::Display for YeastType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::BottomFermenting => "untergärig",
+            Self::TopFermenting => "obergärig",
+        })
     }
 }
 
@@ -351,6 +386,14 @@ mod tests {
     fn standardtemperaturen_der_hefetypen() {
         assert_eq!(YeastType::BottomFermenting.standard_temp_c(), 14.0);
         assert_eq!(YeastType::TopFermenting.standard_temp_c(), 21.0);
+        // Eigene Standardtemperaturen liegen im typischen Bereich
+        for yeast in [YeastType::BottomFermenting, YeastType::TopFermenting] {
+            assert!(
+                yeast
+                    .typical_temp_range_c()
+                    .contains(&yeast.standard_temp_c())
+            );
+        }
     }
 
     #[test]

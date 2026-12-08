@@ -8,6 +8,13 @@
 //! Sie schreibt `rssi` klein und sendet die ID als Text (Hex). Ihre zusätzlichen
 //! Felder (`corr-gravity`, `gravity-unit`, `run-time`) werden ignoriert.
 //!
+//! # Zusatzfeld `sim_time` (nur Simulator)
+//!
+//! Die echte iSpindel sendet keinen Zeitstempel; der Server nimmt die Empfangszeit.
+//! Der Simulator schickt im Zeitraffer zusätzlich `sim_time` (RFC 3339, UTC) mit,
+//! die simulierte Uhrzeit der Messung. Der Server darf sie nur verwenden, wenn das
+//! in seiner Konfiguration erlaubt ist. Echte Spindeln senden das Feld nie.
+//!
 //! # Achtung: Einheit von `gravity`
 //!
 //! `gravity` ist einfach das Ergebnis der Kalibrierformel, die in der Spindel
@@ -18,6 +25,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Messpaket einer iSpindel.
@@ -48,6 +56,9 @@ pub struct IspindelPayload {
     /// WLAN-Signalstärke in dBm
     #[serde(rename = "RSSI", alias = "rssi")]
     pub rssi_dbm: i32,
+    /// Simulierte Uhrzeit der Messung, nur vom Simulator gesendet (siehe Moduldoku)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim_time: Option<DateTime<Utc>>,
 }
 
 impl IspindelPayload {
@@ -118,6 +129,7 @@ mod tests {
             gravity: 11.8,
             interval_s: 900,
             rssi_dbm: -71,
+            sim_time: None,
         }
     }
 
@@ -136,6 +148,25 @@ mod tests {
         p.token = Some("geheim".into());
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains(r#""ID":1234567,"token":"geheim","angle""#));
+    }
+
+    #[test]
+    fn sim_time_nur_wenn_gesetzt() {
+        let mut p = sample();
+        p.sim_time = Some("2026-12-08T10:15:00Z".parse().unwrap());
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(
+            json.ends_with(r#""RSSI":-71,"sim_time":"2026-12-08T10:15:00Z"}"#),
+            "{json}"
+        );
+        let back: IspindelPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.sim_time, p.sim_time);
+        // Ohne sim_time (echte Spindel): Feld fehlt ganz
+        assert!(
+            !serde_json::to_string(&sample())
+                .unwrap()
+                .contains("sim_time")
+        );
     }
 
     #[test]

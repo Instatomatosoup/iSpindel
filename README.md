@@ -58,11 +58,12 @@ Server und Simulator sind zwei getrennte Programme im selben Workspace. Sie lauf
 # Terminal 1: Server (Keller-Station)
 cargo server
 
-# Terminal 2: digitale iSpindel
+# Terminal 2: digitale iSpindel (einmalig eigene Konfiguration anlegen)
+cp crates/spindel-sim/sim.example.toml sim.toml
 cargo sim
 ```
 
-`cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help`.
+`cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help` oder `cargo sim -c andere.toml --time-lapse 60 --seed 7`.
 
 Weitere nützliche Befehle:
 
@@ -233,14 +234,14 @@ _Wird beim Lernen ergänzt._
 
 - [ ] Verhält sich nach außen **wie eine echte iSpindel**: gleiches JSON, HTTP POST, konfigurierbare Ziel-URL
 - [x] **Realistische Gärkurve**: Anlaufphase, starker Abfall, Abflachen gegen FG (modifizierte Gompertz-Funktion)
-- [ ] Physikalisch plausibel: Dichte wird über das Kalibrierpolynom in einen **Winkel** zurückgerechnet und gesendet
-- [x] **Temperatur**: Sudtemperatur aus Gärungswärme, Keller und geregeltem Eintauchkühler
-- [ ] **Messrauschen**: stärker bei hoher Aktivität (CO₂-Bläschen bewegen die Spindel)
-- [ ] **Ausreißer**: gelegentliche Fehlmessungen (Spindel angestoßen)
-- [ ] **Akku** entlädt sich langsam, RSSI schwankt
-- [ ] **Zeitraffer**: Eine Gärung von 10 Tagen soll in Minuten durchlaufen können
-- [ ] **Mehrere Spindeln** gleichzeitig (ein tokio-Task pro Spindel)
-- [ ] Konfigurierbar: Name, OG, FG, Dauer, Intervall, Zeitraffer, Rauschstärke (siehe [`sim.example.toml`](crates/spindel-sim/sim.example.toml))
+- [x] Physikalisch plausibel: Dichte wird über das Kalibrierpolynom in einen **Winkel** zurückgerechnet und gesendet
+- [x] **Temperatur**: Sudtemperatur aus Gärungswärme, Raum, Eintauchkühler und Heizdecke
+- [x] **Messrauschen**: stärker bei hoher Aktivität (CO₂-Bläschen bewegen die Spindel)
+- [x] **Ausreißer**: gelegentliche Fehlmessungen (Spindel angestoßen)
+- [x] **Akku** entlädt sich langsam, RSSI schwankt
+- [x] **Zeitraffer**: Eine Gärung von 10 Tagen soll in Minuten durchlaufen können
+- [x] **Mehrere Spindeln** gleichzeitig (ein tokio-Task pro Spindel)
+- [x] Konfigurierbar: Name, OG, FG, Dauer, Hefetyp, Tank, Regler, Intervall, Zeitraffer, Rauschstärke, Kalibrierung (siehe [`sim.example.toml`](crates/spindel-sim/sim.example.toml))
 - [ ] Optional: Szenarien wie „Gärung bleibt hängen“ oder „Akku leer“ für Tests
 
 ### Aufbau
@@ -251,10 +252,10 @@ _Wird beim Lernen ergänzt._
 | Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen (Gompertz), gut testbar |
 | Sudtemperatur | `spindel-sim/src/model/temperature.rs` | Zustand (Temperatur, Regler) + `step`-Funktion |
 | Rauschen, Ausreißer, Akku, RSSI | `spindel-sim/src/model/noise.rs` | `rand` / `rand_distr` |
-| Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit |
-| Eine Spindel | `spindel-sim/src/spindle.rs` | tokio-Task mit eigenem Zustand und `tokio::time::interval` |
+| Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit, `tokio::time` (in Tests angehalten) |
+| Eine Spindel | `spindel-sim/src/spindle.rs` | reine Messfunktion + tokio-Task, wartet über `SimClock::sleep_until` |
 | Mehrere Spindeln | `spindel-sim/src/main.rs` | ein Task pro Spindel, Beenden mit Ctrl-C |
-| Versand | `spindel-sim/src/sender.rs` | `reqwest` (async HTTP POST) |
+| Versand | `spindel-sim/src/sender.rs` | `reqwest` (async HTTP POST, 10 s Zeitlimit) |
 | Konfiguration | `spindel-sim/src/config.rs` | TOML-Datei + `clap`-Overrides |
 | Tests | jeweils `#[cfg(test)]` und Doctests | `cargo test` |
 
@@ -272,9 +273,17 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 
 **Rauschen** (`model/noise.rs`): gerauscht wird der Winkel, nicht der Extrakt, genau wie in der echten Spindel: °P → Winkel → Rauschen → Kalibrierung → °P. Winkel: Normalverteilung, 0,1° in Ruhe plus bis zu 0,4° bei voller Gäraktivität (CO₂-Bläschen), 1 % Ausreißer zwischen 1,5° und 3°. Temperatur: kleines Rauschen und optionaler fester Fühlerfehler, gerundet auf die DS18B20-Auflösung von 0,0625 °C (Datenblatt). Akku: 4,1 V, sinkt 0,02 V pro Tag. RSSI: −70 ± 2 dBm. Alles außer der DS18B20-Auflösung sind **Schätzwerte**. `scale` (Konfiguration `noise`) skaliert alle Streuungen; ein fester Startwert (`seed`) macht die Folge reproduzierbar.
 
+**Konfiguration** (`config.rs`, Vorlage `sim.example.toml`): je Spindel ein `[[spindle]]` mit Name, ID, Intervall und den Unterabschnitten `fermentation` (Hefetyp, OG, FG, Anlaufphase, Dauer bis 95 %), `tank`, `controller` (fehlt = ungeregelt) und `sensor` (Rauschen, Kalibrierung, Fühlerfehler, Akku, RSSI). Fehlende Abschnitte nehmen die Werte der eigenen Anlage. Die Kommandozeile überschreibt Ziel-URL, Zeitraffer und Seed. Gärtemperaturen außerhalb des typischen Bereichs des Hefetyps (obergärig 18–22 °C, untergärig 4–14 °C) sind erlaubt, erzeugen aber eine Warnung.
+
+**Bierstile in der Simulation**: obergärig gärt schnell und warm (4 Tage bis 2 Wochen, Hefe steigt auf; z. B. Altbier, Kölsch, Weizen), untergärig kühl und langsamer (2–6 Wochen inkl. Nachgärung, Hefe sinkt ab; z. B. Pils, Helles, Märzen, Bock). Simuliert wird nur der Extraktabbau der Hauptgärung. Beispielspindeln: **Altbier** 11,5 → 2,8 °P, 12 h Anlauf, 95 % nach 5 Tagen, 21 °C; **Pils** 12,5 → 2,3 °P, 1 Tag Anlauf, 95 % nach 10 Tagen, 14 °C. FG und Dauern sind typische Werte, keine Messungen aus eigenen Suden.
+
+**Zeitraffer** (`clock.rs`): Simulationszeit = echte Zeit seit Start · `time_lapse`. Bei ×1440 dauert ein simulierter Tag eine echte Minute, das 15-min-Intervall also 0,625 s, eine 10-Tage-Gärung 10 min. Gewartet wird auf **absolute** Zeitpunkte, Verzögerungen (langsamer Server) summieren sich nicht auf. Zusätzlich liefert die Uhr eine **simulierte Uhrzeit** (Start + Simulationszeit), weil die iSpindel selbst keinen Zeitstempel sendet und der Server sonst im Zeitraffer die Empfangszeit sähe. Tests laufen mit angehaltener tokio-Zeit (`test-util`), ohne echt zu warten.
+
+**Spindel und Versand** (`spindle.rs`, `sender.rs`): jede Spindel läuft als eigener tokio-Task: auf den nächsten Messzeitpunkt warten, messen, als JSON per HTTP POST senden. Die Messung selbst (`DigitalSpindle::measure`) ist eine reine Funktion ohne Uhr und Netz. Die Sudtemperatur wird zwischen zwei Messungen in Schritten von höchstens 15 min weitergerechnet, unabhängig vom Messintervall. Jedes Paket trägt `sim_time`. Schlägt das Senden fehl (Server aus, Fehlerantwort, 10 s Zeitlimit), ist die Messung verloren wie bei der echten Spindel; gewarnt wird nur beim Wechsel erreichbar ↔ nicht erreichbar. Einmal pro simuliertem Tag loggt jede Spindel ihren Stand. Optional hört eine Spindel nach `stop_after` (Simulationszeit) auf, sonst läuft sie bis Ctrl-C. Ende-zu-Ende-Test: `tests/ende_zu_ende.rs` mit kleinem axum-Testserver.
+
 ## Roadmap
 
-- [ ] **Phase 0:** Doku, Setup, digitale iSpindel
+- [x] **Phase 0:** Doku, Setup, digitale iSpindel
   - [x] Cargo-Workspace mit `garwerk-core`, `spindel-sim`, `garwerk` angelegt
   - [x] Abhängigkeiten festgelegt und eingetragen
   - [x] README auf Rust umgestellt
@@ -283,8 +292,10 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
   - [x] `spindel-sim`: Gärkurve (modifizierte Gompertz-Funktion, Abbaurate, Aktivität)
   - [x] `spindel-sim`: Sudtemperatur (Gärungswärme, Raum, Regler mit Eintauchkühler und Heizdecke)
   - [x] `spindel-sim`: Rauschen (Winkel, Ausreißer, Temperatur-Auflösung, Akku, RSSI)
-  - [ ] `spindel-sim`: Zeitraffer, Spindel-Tasks, Versand, Konfiguration
-- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx)
+  - [x] `spindel-sim`: Konfiguration (TOML + Kommandozeile, Beispielspindeln Altbier und Pils)
+  - [x] `spindel-sim`: Zeitraffer (`clock.rs`)
+  - [x] `spindel-sim`: Spindel-Tasks, Versand (inkl. `sim_time`), Ende-zu-Ende-Test mit Testserver
+- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx); `sim_time` nur bei eingeschalteter Option übernehmen
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
 - [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
@@ -306,6 +317,8 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 | 2026-12-06 | `spindel-sim` und `garwerk` als **lib + bin** | Logik testbar, `main.rs` bleibt schlanker Einstiegspunkt |
 | 2026-12-06 | Sudtemperatur über **Wärmebilanz**: Gärungswärme ∝ Abbaurate und Volumen, Wärmeaustausch mit dem Keller, **Regler mit Kühlen und Heizen** (Eintauchkühler + Heizdecke, Schaltlogik wie STC-1000/Inkbird); Raumtemperatur konstant, keine Rückkopplung auf die Gärung | bildet die echte Anlage (190 L Milchtank, Milchkühler, Heizdecke, Hobby-Regler) ab; schnellere Gärung erzeugt automatisch mehr Wärme |
 | 2026-12-08 | **Rauschen auf den Neigungswinkel**, nicht auf °P; Kalibrierpolynom und Umkehrung in `garwerk-core` | die echte Spindel misst nur den Winkel; so testet der Simulator auch Kalibrierung und Neuberechnung im Server realistisch |
+| 2026-12-08 | Zeitraffer-Zeitstempel als **Zusatzfeld `sim_time`** (RFC 3339, UTC) im Payload; der Server übernimmt es nur, wenn in seiner Konfiguration erlaubt, sonst Empfangszeit | Diagramme, Gärende-Erkennung und Report im Zeitraffer realistisch testbar; echte Spindeln senden das Feld nie und sind nicht betroffen |
+| 2026-12-08 | Simulator-Konfiguration als **TOML mit Unterabschnitten** je Spindel (`fermentation`, `tank`, `controller`, `sensor`); unbekannte Felder werden abgelehnt; alles wird beim Start durch die Modelle geprüft | Tippfehler und unmögliche Werte fallen sofort auf; Standardwerte = eigene Anlage, daher bleiben die Einträge kurz |
 | 2026-12-08 | Payload liest **Original-Firmware und GravityMon** | beide Firmwares sind verbreitet und unterscheiden sich nur in Details (`RSSI`/`rssi`, ID als Zahl/Text) |
 | 2026-12-06 | Gärkurve als **modifizierte Gompertz-Funktion** (Zwietering et al., 1990) statt logistisch | Standard in der Gärungskinetik; asymmetrisch: früher Höhepunkt, langer Auslauf wie in echten Gärungen |
 
@@ -318,6 +331,7 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 - [x] ~~Gravity in °P oder SG als interne Einheit?~~ → °P, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Kriterium für das Gärende?
 - [ ] Reale Werte für die Temperatursimulation: Kühlleistung Alfa-Laval MK 403 L (Typenschild), Leistung der Heizdecke, Reglermodell/Schaltdifferenz; Raumtemperatur im Sommer/Winter (nicht kritisch, Kurve reicht vorerst)
+- [x] ~~Zeitstempel im Zeitraffer~~ → Zusatzfeld `sim_time`, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Echte Kalibrierformel der eigenen Spindel (sobald gebaut); bis dahin Beispielformel aus dem iSpindel-Portal
 - [ ] Echte Rauschwerte: Streuung des Winkels in Ruhe und bei starker Gärung (aus den ersten echten Messreihen ableiten)
 - [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?

@@ -558,6 +558,7 @@ dependencies = [
 name = "garwerk-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
  "thiserror",
@@ -1409,6 +1410,8 @@ name = "spindel-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "chrono",
  "clap",
  "garwerk-core",
  "humantime",
