@@ -58,11 +58,12 @@ Server und Simulator sind zwei getrennte Programme im selben Workspace. Sie lauf
 # Terminal 1: Server (Keller-Station)
 cargo server
 
-# Terminal 2: digitale iSpindel
+# Terminal 2: digitale iSpindel (einmalig eigene Konfiguration anlegen)
+cp crates/spindel-sim/sim.example.toml sim.toml
 cargo sim
 ```
 
-`cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help`.
+`cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help` oder `cargo sim -c andere.toml --time-lapse 60 --seed 7`.
 
 Weitere nützliche Befehle:
 
@@ -108,9 +109,9 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 
 | Komponente | Crate / Modul | Aufgabe | Technik | Status |
 |---|---|---|---|---|
-| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (SG/°P), Kalibrierpolynom | Rust, serde | 🟡 Gerüst |
-| Digitale iSpindel | `spindel-sim` (bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gerüst |
-| Ingest | `garwerk::ingest` | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
+| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟢 Einheiten, Payload, Kalibrierung fertig |
+| Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gärkurve fertig |
+| Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
 | Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
 | Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | ⚪ offen |
 | Web | `garwerk::web` | Live-Dashboard | _offen_ | ⚪ offen |
@@ -128,6 +129,17 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 | 18650-Akku + Lademodul | Stromversorgung | |
 | PETling (Röhrchen) | Schwimmkörper / Gehäuse | |
 | _…_ | | |
+
+### Gäranlage
+| Teil | Zweck | Notiz |
+|---|---|---|
+| Gärtank | 190 L Sud | doppelwandiger Edelstahl-Milchtank, gedämmt |
+| Eintauchkühler | hält die Gärtemperatur (Kühlen) | Milchkühlung Alfa-Laval Typ MK 403 L mit Aggregat; Kühlleistung: _TBD_ (Typenschild) |
+| Heizdecke | unter dem Tank (Heizen), heizt durch die Dämmung | Leistung: unbekannt |
+| Temperaturregler (Hobby-Niveau) | schaltet Kühler und Heizdecke | Modell, Schaltdifferenz und Fühlergenauigkeit: _TBD_ |
+
+Gärtemperaturen: untergärig 14 °C, obergärig 21 °C (Solltemperatur; die Abfülltemperatur kann abweichen).
+Aufstellort: abgeschlossene Garage im Erdgeschoss, als Feierraum ausgebaut und halbwegs gedämmt, im Schnitt ca. 18 °C.
 
 ### Keller-Station
 | Teil | Zweck | Notiz |
@@ -205,6 +217,8 @@ _Wird beim Lernen ergänzt._
 
 - **Stammwürze (°Plato):** Massenanteil gelöster Stoffe in der Würze
 - **Spezifisches Gewicht (SG):** Dichte relativ zu Wasser, z. B. 1.048
+- **Umrechnung (Näherung):** `SG = 1 + P / (258.6 − (P / 258.2) · 227.1)` und `P = −616.868 + 1111.14·SG − 630.272·SG² + 135.997·SG³`. Faustregel: 1 °P ≈ 4 SG-Punkte (12 °P ≈ 1.048)
+- **Interne Einheit im Projekt:** °P (siehe Decision Log)
 - **Original Gravity / Final Gravity (OG/FG):** Dichte vor bzw. nach der Gärung
 - **Scheinbarer Vergärungsgrad:** `(OG − FG) / OG`, in °P gerechnet
 - **Alkohol (Näherung):** `ABV ≈ (OG − FG) × 131,25`, in SG gerechnet
@@ -219,15 +233,15 @@ _Wird beim Lernen ergänzt._
 ### Anforderungen
 
 - [ ] Verhält sich nach außen **wie eine echte iSpindel**: gleiches JSON, HTTP POST, konfigurierbare Ziel-URL
-- [ ] **Realistische Gärkurve**: Anlaufphase, starker Abfall, Abflachen gegen FG (z. B. als logistische Kurve)
-- [ ] Physikalisch plausibel: Dichte wird über das Kalibrierpolynom in einen **Winkel** zurückgerechnet und gesendet
-- [ ] **Temperatur**: Grundtemperatur plus Erwärmung durch Gäraktivität
-- [ ] **Messrauschen**: stärker bei hoher Aktivität (CO₂-Bläschen bewegen die Spindel)
-- [ ] **Ausreißer**: gelegentliche Fehlmessungen (Spindel angestoßen)
-- [ ] **Akku** entlädt sich langsam, RSSI schwankt
-- [ ] **Zeitraffer**: Eine Gärung von 10 Tagen soll in Minuten durchlaufen können
-- [ ] **Mehrere Spindeln** gleichzeitig (ein tokio-Task pro Spindel)
-- [ ] Konfigurierbar: Name, OG, FG, Dauer, Intervall, Zeitraffer, Rauschstärke (siehe [`sim.example.toml`](crates/spindel-sim/sim.example.toml))
+- [x] **Realistische Gärkurve**: Anlaufphase, starker Abfall, Abflachen gegen FG (modifizierte Gompertz-Funktion)
+- [x] Physikalisch plausibel: Dichte wird über das Kalibrierpolynom in einen **Winkel** zurückgerechnet und gesendet
+- [x] **Temperatur**: Sudtemperatur aus Gärungswärme, Raum, Eintauchkühler und Heizdecke
+- [x] **Messrauschen**: stärker bei hoher Aktivität (CO₂-Bläschen bewegen die Spindel)
+- [x] **Ausreißer**: gelegentliche Fehlmessungen (Spindel angestoßen)
+- [x] **Akku** entlädt sich langsam, RSSI schwankt
+- [x] **Zeitraffer**: Eine Gärung von 10 Tagen soll in Minuten durchlaufen können
+- [x] **Mehrere Spindeln** gleichzeitig (ein tokio-Task pro Spindel)
+- [x] Konfigurierbar: Name, OG, FG, Dauer, Hefetyp, Tank, Regler, Intervall, Zeitraffer, Rauschstärke, Kalibrierung (siehe [`sim.example.toml`](crates/spindel-sim/sim.example.toml))
 - [ ] Optional: Szenarien wie „Gärung bleibt hängen“ oder „Akku leer“ für Tests
 
 ### Aufbau
@@ -235,28 +249,53 @@ _Wird beim Lernen ergänzt._
 | Baustein | Datei | Rust-Konzept |
 |---|---|---|
 | Payload, Einheiten, Kalibrierung | `garwerk-core/src/{payload,units,calibration}.rs` | serde-Structs, Newtypes, reine Funktionen |
-| Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen, gut testbar |
+| Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen (Gompertz), gut testbar |
+| Sudtemperatur | `spindel-sim/src/model/temperature.rs` | Zustand (Temperatur, Regler) + `step`-Funktion |
 | Rauschen, Ausreißer, Akku, RSSI | `spindel-sim/src/model/noise.rs` | `rand` / `rand_distr` |
-| Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit |
-| Eine Spindel | `spindel-sim/src/spindle.rs` | tokio-Task mit eigenem Zustand und `tokio::time::interval` |
+| Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit, `tokio::time` (in Tests angehalten) |
+| Eine Spindel | `spindel-sim/src/spindle.rs` | reine Messfunktion + tokio-Task, wartet über `SimClock::sleep_until` |
 | Mehrere Spindeln | `spindel-sim/src/main.rs` | ein Task pro Spindel, Beenden mit Ctrl-C |
-| Versand | `spindel-sim/src/sender.rs` | `reqwest` (async HTTP POST) |
+| Versand | `spindel-sim/src/sender.rs` | `reqwest` (async HTTP POST, 10 s Zeitlimit) |
 | Konfiguration | `spindel-sim/src/config.rs` | TOML-Datei + `clap`-Overrides |
 | Tests | jeweils `#[cfg(test)]` und Doctests | `cargo test` |
 
 ### Notizen
 
-_Platz für Gedanken während der Umsetzung._
+**Gärkurve** (`model/fermentation.rs`): modifizierte Gompertz-Funktion nach Zwietering et al. (1990), `y(t) = A · exp(−exp(μm·e/A · (λ − t) + 1))`. Sie ist so normiert, dass sie bei t = 0 exakt bei OG startet und sich FG asymptotisch nähert. Parameter: OG, FG, `lag` = λ (Schnittpunkt der Wendetangente mit der Startlinie) und `duration` (bis ca. 95 % vergoren). Der Wendepunkt (stärkste Gärung) liegt bei ca. 37 % Vergärung, danach folgt ein langer Auslauf. Daraus folgen die Abbaurate in °P/Tag und die normierte Gäraktivität (0–1). Die Aktivität treibt später Temperaturanstieg und Rauschen. Das Modell bekommt nur die Simulationszeit seit dem Anstellen und kennt keine echte Uhr.
+
+**Sudtemperatur** (`model/temperature.rs`): simuliert wird die Temperatur im Sud, also das, was die Spindel misst. Wärmebilanz `C · dT/dt = P_gärung − (C/τ)·(T − T_raum) − P_kühlen·kühlt + P_heizen·heizt`. Die Gärungswärme ist proportional zur Abbaurate (°P/Tag) und zum Volumen, bei 190 L im Gärpeak ca. 17 W. Der Regler arbeitet wie die üblichen Hobby-Regler (STC-1000, Inkbird): Kühlen ab Soll + d, Heizen ab Soll − d, beides aus beim Erreichen des Sollwerts, nie direkt Kühlen ↔ Heizen; optional mit Fühler-Offset. Kühl- oder Heizleistung 0 bedeutet: Gerät nicht vorhanden. Sollwert standardmäßig nach Hefetyp (untergärig 14 °C, obergärig 21 °C), die Abfülltemperatur ist separat einstellbar. Gerechnet wird in internen Teilschritten von höchstens 60 s mit exakter Exponential-Lösung, stabil im Zeitraffer. **Schätzwerte, noch nicht gemessen:** Kühlleistung (400 W), effektive Heizleistung im Sud (30 W: die Decke heizt durch die Dämmung, ein Großteil geht in Boden und Raum), Schaltdifferenz (0,5 K), passive Zeitkonstante des gedämmten Tanks (96 h; Schaumdämmung ergibt grob 2–3 W/K Wärmeverlust, Deckel und Kühlerdurchführung eingerechnet), Gärungswärme (ca. 590 kJ je kg wirklich vergorenem Extrakt, Quelle noch zu prüfen). Raumtemperatur 18 °C ist ein grober Mittelwert.
+
+Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergärig) bzw. `cargo run -p spindel-sim --example kurve -- --obergaerig > kurve_og.csv`. Die CSV enthält Extrakt, Rate, Aktivität, Fortschritt, Sudtemperatur geregelt und ungeregelt, Kühlen/Heizen an/aus und Gärungswärme in W. Auf stderr steht eine Zusammenfassung (Gärpeak, ungeregelter Peak, Regelbereich, Laufzeiten von Kühler und Heizdecke). Dazu die Spalten der digitalen Spindel: wahrer und gemessener Winkel, gemessener Extrakt und gemessene Temperatur, Akku und RSSI. Profil, Rauschstärke (`NOISE_SCALE`, 0 = aus) und Startwert des Zufalls über die Konstanten in `examples/kurve.rs` anpassen.
+
+**Payload** (`garwerk-core/src/payload.rs`): Felder und Reihenfolge wie die Original-Firmware (`name`, `ID`, `token` nur wenn gesetzt, `angle`, `temperature`, `temp_units`, `battery`, `gravity`, `interval`, `RSSI`). Beim Einlesen wird auch GravityMon akzeptiert (`rssi` klein, ID als Hex-Text, Zusatzfelder werden ignoriert). `gravity` ist das Ergebnis der Kalibrierformel in der Spindel, die Einheit steht nicht im Paket. Bei uns ist die Formel auf °P kalibriert.
+
+**Kalibrierung** (`garwerk-core/src/calibration.rs`): Polynom `°P = c0 + c1·tilt + c2·tilt² + …` in einem gültigen Winkelbereich, in dem es streng steigen muss (wird geprüft). Die Umkehrung °P → Winkel rechnet eine Bisektion. Die Beispielformel `-0.00031·tilt² + 0.557·tilt − 14.054` stammt aus dem Eingabehinweis im Konfigurationsportal der iSpindel, sie ist **keine echte Kalibrierung** (ca. 26° in Wasser, ca. 49° bei 12 °P).
+
+**Rauschen** (`model/noise.rs`): gerauscht wird der Winkel, nicht der Extrakt, genau wie in der echten Spindel: °P → Winkel → Rauschen → Kalibrierung → °P. Winkel: Normalverteilung, 0,1° in Ruhe plus bis zu 0,4° bei voller Gäraktivität (CO₂-Bläschen), 1 % Ausreißer zwischen 1,5° und 3°. Temperatur: kleines Rauschen und optionaler fester Fühlerfehler, gerundet auf die DS18B20-Auflösung von 0,0625 °C (Datenblatt). Akku: 4,1 V, sinkt 0,02 V pro Tag. RSSI: −70 ± 2 dBm. Alles außer der DS18B20-Auflösung sind **Schätzwerte**. `scale` (Konfiguration `noise`) skaliert alle Streuungen; ein fester Startwert (`seed`) macht die Folge reproduzierbar.
+
+**Konfiguration** (`config.rs`, Vorlage `sim.example.toml`): je Spindel ein `[[spindle]]` mit Name, ID, Intervall und den Unterabschnitten `fermentation` (Hefetyp, OG, FG, Anlaufphase, Dauer bis 95 %), `tank`, `controller` (fehlt = ungeregelt) und `sensor` (Rauschen, Kalibrierung, Fühlerfehler, Akku, RSSI). Fehlende Abschnitte nehmen die Werte der eigenen Anlage. Die Kommandozeile überschreibt Ziel-URL, Zeitraffer und Seed. Gärtemperaturen außerhalb des typischen Bereichs des Hefetyps (obergärig 18–22 °C, untergärig 4–14 °C) sind erlaubt, erzeugen aber eine Warnung.
+
+**Bierstile in der Simulation**: obergärig gärt schnell und warm (4 Tage bis 2 Wochen, Hefe steigt auf; z. B. Altbier, Kölsch, Weizen), untergärig kühl und langsamer (2–6 Wochen inkl. Nachgärung, Hefe sinkt ab; z. B. Pils, Helles, Märzen, Bock). Simuliert wird nur der Extraktabbau der Hauptgärung. Beispielspindeln: **Altbier** 11,5 → 2,8 °P, 12 h Anlauf, 95 % nach 5 Tagen, 21 °C; **Pils** 12,5 → 2,3 °P, 1 Tag Anlauf, 95 % nach 10 Tagen, 14 °C. FG und Dauern sind typische Werte, keine Messungen aus eigenen Suden.
+
+**Zeitraffer** (`clock.rs`): Simulationszeit = echte Zeit seit Start · `time_lapse`. Bei ×1440 dauert ein simulierter Tag eine echte Minute, das 15-min-Intervall also 0,625 s, eine 10-Tage-Gärung 10 min. Gewartet wird auf **absolute** Zeitpunkte, Verzögerungen (langsamer Server) summieren sich nicht auf. Zusätzlich liefert die Uhr eine **simulierte Uhrzeit** (Start + Simulationszeit), weil die iSpindel selbst keinen Zeitstempel sendet und der Server sonst im Zeitraffer die Empfangszeit sähe. Tests laufen mit angehaltener tokio-Zeit (`test-util`), ohne echt zu warten.
+
+**Spindel und Versand** (`spindle.rs`, `sender.rs`): jede Spindel läuft als eigener tokio-Task: auf den nächsten Messzeitpunkt warten, messen, als JSON per HTTP POST senden. Die Messung selbst (`DigitalSpindle::measure`) ist eine reine Funktion ohne Uhr und Netz. Die Sudtemperatur wird zwischen zwei Messungen in Schritten von höchstens 15 min weitergerechnet, unabhängig vom Messintervall. Jedes Paket trägt `sim_time`. Schlägt das Senden fehl (Server aus, Fehlerantwort, 10 s Zeitlimit), ist die Messung verloren wie bei der echten Spindel; gewarnt wird nur beim Wechsel erreichbar ↔ nicht erreichbar. Einmal pro simuliertem Tag loggt jede Spindel ihren Stand. Optional hört eine Spindel nach `stop_after` (Simulationszeit) auf, sonst läuft sie bis Ctrl-C. Ende-zu-Ende-Test: `tests/ende_zu_ende.rs` mit kleinem axum-Testserver.
 
 ## Roadmap
 
-- [ ] **Phase 0:** Doku, Setup, digitale iSpindel
+- [x] **Phase 0:** Doku, Setup, digitale iSpindel
   - [x] Cargo-Workspace mit `garwerk-core`, `spindel-sim`, `garwerk` angelegt
   - [x] Abhängigkeiten festgelegt und eingetragen
   - [x] README auf Rust umgestellt
-  - [ ] `garwerk-core`: Payload, Einheiten, Kalibrierung
-  - [ ] `spindel-sim`: Gärmodell, Spindel-Tasks, Versand
-- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx)
+  - [x] `garwerk-core`: Einheiten (°P, SG, Vergärungsgrad, ABV)
+  - [x] `garwerk-core`: Kalibrierung (Polynom + Umkehrung), Payload (Original-Firmware + GravityMon)
+  - [x] `spindel-sim`: Gärkurve (modifizierte Gompertz-Funktion, Abbaurate, Aktivität)
+  - [x] `spindel-sim`: Sudtemperatur (Gärungswärme, Raum, Regler mit Eintauchkühler und Heizdecke)
+  - [x] `spindel-sim`: Rauschen (Winkel, Ausreißer, Temperatur-Auflösung, Akku, RSSI)
+  - [x] `spindel-sim`: Konfiguration (TOML + Kommandozeile, Beispielspindeln Altbier und Pils)
+  - [x] `spindel-sim`: Zeitraffer (`clock.rs`)
+  - [x] `spindel-sim`: Spindel-Tasks, Versand (inkl. `sim_time`), Ende-zu-Ende-Test mit Testserver
+- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx); `sim_time` nur bei eingeschalteter Option übernehmen
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
 - [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
@@ -274,6 +313,14 @@ _Platz für Gedanken während der Umsetzung._
 | 2026-12-04 | **reqwest ohne TLS** im Simulator | die iSpindel spricht reines HTTP; weniger Abhängigkeiten, einfacheres Cross-Compile |
 | 2026-12-04 | **chrono** für Zeitstempel | wird direkt von sqlx unterstützt |
 | 2026-12-04 | Web-Frontend und PDF-Generierung **vertagt** | wird vor Phase 3 bzw. 4 entschieden |
+| 2026-12-06 | **°Plato** als interne Recheneinheit und primäre Anzeige (Diagramme, Report); SG nur ergänzend | manuell wird in °P gemessen; Vergärungsgrad wird in °P gerechnet |
+| 2026-12-06 | `spindel-sim` und `garwerk` als **lib + bin** | Logik testbar, `main.rs` bleibt schlanker Einstiegspunkt |
+| 2026-12-06 | Sudtemperatur über **Wärmebilanz**: Gärungswärme ∝ Abbaurate und Volumen, Wärmeaustausch mit dem Keller, **Regler mit Kühlen und Heizen** (Eintauchkühler + Heizdecke, Schaltlogik wie STC-1000/Inkbird); Raumtemperatur konstant, keine Rückkopplung auf die Gärung | bildet die echte Anlage (190 L Milchtank, Milchkühler, Heizdecke, Hobby-Regler) ab; schnellere Gärung erzeugt automatisch mehr Wärme |
+| 2026-12-08 | **Rauschen auf den Neigungswinkel**, nicht auf °P; Kalibrierpolynom und Umkehrung in `garwerk-core` | die echte Spindel misst nur den Winkel; so testet der Simulator auch Kalibrierung und Neuberechnung im Server realistisch |
+| 2026-12-08 | Zeitraffer-Zeitstempel als **Zusatzfeld `sim_time`** (RFC 3339, UTC) im Payload; der Server übernimmt es nur, wenn in seiner Konfiguration erlaubt, sonst Empfangszeit | Diagramme, Gärende-Erkennung und Report im Zeitraffer realistisch testbar; echte Spindeln senden das Feld nie und sind nicht betroffen |
+| 2026-12-08 | Simulator-Konfiguration als **TOML mit Unterabschnitten** je Spindel (`fermentation`, `tank`, `controller`, `sensor`); unbekannte Felder werden abgelehnt; alles wird beim Start durch die Modelle geprüft | Tippfehler und unmögliche Werte fallen sofort auf; Standardwerte = eigene Anlage, daher bleiben die Einträge kurz |
+| 2026-12-08 | Payload liest **Original-Firmware und GravityMon** | beide Firmwares sind verbreitet und unterscheiden sich nur in Details (`RSSI`/`rssi`, ID als Zahl/Text) |
+| 2026-12-06 | Gärkurve als **modifizierte Gompertz-Funktion** (Zwietering et al., 1990) statt logistisch | Standard in der Gärungskinetik; asymmetrisch: früher Höhepunkt, langer Auslauf wie in echten Gärungen |
 
 ## Offene Fragen
 
@@ -281,8 +328,12 @@ _Platz für Gedanken während der Umsetzung._
 - [x] ~~Welche Rust-Module für welche Aufgaben?~~ → siehe [Decision Log](#entscheidungen-decision-log)
 - [x] ~~Monorepo oder getrennte Projekte?~~ → Cargo-Workspace
 - [ ] Wie kommen die Daten aus dem Keller: nur lokal, Kabel/Powerline oder LoRa?
-- [ ] Gravity in °P oder SG als interne Einheit? (Vorschlag: SG intern, °P nur zur Anzeige)
+- [x] ~~Gravity in °P oder SG als interne Einheit?~~ → °P, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Kriterium für das Gärende?
+- [ ] Reale Werte für die Temperatursimulation: Kühlleistung Alfa-Laval MK 403 L (Typenschild), Leistung der Heizdecke, Reglermodell/Schaltdifferenz; Raumtemperatur im Sommer/Winter (nicht kritisch, Kurve reicht vorerst)
+- [x] ~~Zeitstempel im Zeitraffer~~ → Zusatzfeld `sim_time`, siehe [Decision Log](#entscheidungen-decision-log)
+- [ ] Echte Kalibrierformel der eigenen Spindel (sobald gebaut); bis dahin Beispielformel aus dem iSpindel-Portal
+- [ ] Echte Rauschwerte: Streuung des Winkels in Ruhe und bei starker Gärung (aus den ersten echten Messreihen ableiten)
 - [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
 - [ ] PDF-Report: womit? (z. B. Typst)
 - [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
@@ -314,10 +365,11 @@ iSpindel/
     │       ├── payload.rs        # iSpindel-JSON
     │       ├── units.rs          # SG <-> °P, ABV, Vergärungsgrad
     │       └── calibration.rs    # Polynom Winkel <-> Dichte
-    ├── spindel-sim/              # bin: digitale iSpindel  →  cargo sim
+    ├── spindel-sim/              # lib + bin: digitale iSpindel  →  cargo sim
     │   ├── sim.example.toml
     │   └── src/
-    │       ├── main.rs
+    │       ├── lib.rs
+    │       ├── main.rs           # nur Einstiegspunkt
     │       ├── config.rs
     │       ├── clock.rs          # Zeitraffer
     │       ├── spindle.rs        # ein Task pro Spindel
@@ -325,11 +377,13 @@ iSpindel/
     │       └── model/
     │           ├── mod.rs
     │           ├── fermentation.rs
+    │           ├── temperature.rs
     │           └── noise.rs
-    └── garwerk/                  # bin: Server  →  cargo server
+    └── garwerk/                  # lib + bin: Server  →  cargo server
         ├── migrations/           # sqlx-Migrationen
         └── src/
-            ├── main.rs
+            ├── lib.rs
+            ├── main.rs           # nur Einstiegspunkt
             ├── config.rs
             ├── ingest/           # HTTP-Endpunkt (axum)
             ├── processing/       # Filter, Kalman, Gärende

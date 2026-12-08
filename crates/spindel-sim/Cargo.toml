@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 garwerk-core.workspace = true
+chrono.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -18,8 +19,15 @@ humantime.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Angehaltene, vorspulbare Zeit in Tests (Zeitraffer ohne echtes Warten)
+tokio = { workspace = true, features = ["test-util"] }
+# Testserver für den Ende-zu-Ende-Test des Versands
+axum.workspace = true

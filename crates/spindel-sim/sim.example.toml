@@ -1,25 +1,82 @@
-# Beispielkonfiguration für die digitale iSpindel (Format wird mit config.rs finalisiert)
+# Beispielkonfiguration für die digitale iSpindel.
+# Eigene Kopie anlegen und starten:
+#   cp crates/spindel-sim/sim.example.toml sim.toml
+#   cargo sim                       # liest ./sim.toml
+#   cargo sim -- -c pfad/zur.toml   # andere Datei
+# Kommandozeile überschreibt die Datei: --target-url, --time-lapse, --seed
+#
+# Dauern im Format "15m", "12h", "5d". Unbekannte Felder werden abgelehnt.
+# Abschnitte [spindle.tank], [spindle.controller], [spindle.sensor] sind optional;
+# Standardwerte = eigene Anlage (190 L gedämmter Milchtank, Raum 18 °C).
 
-# Ziel: der garwerk-Server
+# Ziel: der garwerk-Server (nur http://, wie bei der echten iSpindel)
 target_url = "http://127.0.0.1:8080/api/ispindel"
 
-# 1 = Echtzeit, 1440 = ein Tag pro Minute
+# Zeitraffer: 1 = Echtzeit, 1440 = ein Tag pro Minute
 time_lapse = 1440
 
-[[spindle]]
-name = "iSpindel001"
-id = 1234567
-og_plato = 12.0
-fg_plato = 2.5
-duration = "10d"
-interval = "15m"
-noise = 1.0
+# Startwert für den Zufall (Rauschen); weglassen = jedes Mal anders
+seed = 1
 
+# ---------------------------------------------------------------------------
+# Obergärig: Altbier, 11–12 °P Stammwürze
+# Gärt schnell und warm: Hefe typisch 18–22 °C, Gärung 4 Tage bis 2 Wochen.
+# ---------------------------------------------------------------------------
 [[spindle]]
-name = "iSpindel002"
-id = 7654321
-og_plato = 16.0
-fg_plato = 4.0
-duration = "14d"
+name = "Altbier"
+id = 1001
+interval = "15m"         # Messintervall (Simulationszeit)
+stop_after = "8d"        # optional: danach hört die Spindel auf; weglassen = bis Ctrl-C
+
+[spindle.fermentation]
+yeast = "obergaerig"     # Sollwert-Standard 21 °C
+og_plato = 11.5
+fg_plato = 2.8           # ca. 76 % scheinbarer Vergärungsgrad
+lag = "12h"              # Anlaufphase: obergärig startet schnell
+duration = "5d"          # bis ca. 95 % vergoren
+
+[spindle.tank]
+volume_l = 190.0
+ambient_temp = 18.0      # Raum, °C (konstant)
+pitch_temp = 18.0        # mit Raumtemperatur abgefüllt, Heizdecke zieht auf 21 °C hoch
+passive_lag = "96h"      # gedämmter Milchtank (Schätzung)
+
+[spindle.controller]     # weglassen = ungeregelt
+# setpoint = 21.0        # Standard: Sollwert des Hefetyps
+switching_diff = 0.5     # K: Kühlen ab Soll + 0.5, Heizen ab Soll − 0.5, aus bei Soll
+cooling_power_w = 400.0  # Schätzung (Alfa-Laval MK 403 L), 0 = kein Kühler
+heating_power_w = 30.0   # Schätzung, was durch die Dämmung im Sud ankommt, 0 = keine Heizdecke
+sensor_offset = 0.0      # K, Messfehler des Reglerfühlers
+
+[spindle.sensor]
+noise = 1.0              # Rauschstärke, 0 = aus
+# calibration = [-14.054, 0.557, -0.00031]  # [c0, c1, c2, …] in °P; Standard: Beispielformel
+temp_offset = 0.0        # °C, fester Fehler des DS18B20
+battery_start = 4.1      # V
+rssi = -70.0             # dBm
+
+# ---------------------------------------------------------------------------
+# Untergärig: Pils, 12,5 °P Stammwürze
+# Hefe typisch 4–9 °C, teilweise bis 14 °C. Bei uns 14 °C: Hauptgärung schneller
+# als kalt vergoren; die üblichen 2–6 Wochen enthalten Nachgärung und Lagerung,
+# simuliert wird nur der Extraktabbau.
+# ---------------------------------------------------------------------------
+[[spindle]]
+name = "Pils"
+id = 1002
 interval = "15m"
+
+[spindle.fermentation]
+yeast = "untergaerig"    # Sollwert-Standard 14 °C
+og_plato = 12.5
+fg_plato = 2.3           # ca. 82 % scheinbarer Vergärungsgrad, Pils trocken
+lag = "1d"
+duration = "10d"
+
+[spindle.tank]
+pitch_temp = 16.0        # etwas zu warm abgefüllt, Kühler zieht auf 14 °C herunter
+
+[spindle.controller]     # alle Werte Standard
+
+[spindle.sensor]
 noise = 1.0
