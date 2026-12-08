@@ -8,13 +8,19 @@
 //! Profil anpassen: die Konstanten unten ändern.
 //!
 //! Die Sudtemperatur wird zweimal gerechnet: mit Regler (Kühler + Heizdecke,
-//! `temperatur_c`) und zum Vergleich ohne Regelung (`ungeregelt_c`). Auf stderr
-//! steht eine Zusammenfassung, damit sie nicht in der CSV landet.
+//! `temperatur_c`) und zum Vergleich ohne Regelung (`ungeregelt_c`).
+//!
+//! Die Spalten `*_gemessen` zeigen, was die Spindel senden würde: wahrer Extrakt →
+//! Winkel (Beispielkalibrierung umgekehrt) → Rauschen → Kalibrierung → °P. Die
+//! Temperatur wird auf die Auflösung des DS18B20 gerundet. Auf stderr steht eine
+//! Zusammenfassung, damit sie nicht in der CSV landet.
 
 use std::time::Duration;
 
+use garwerk_core::calibration::Calibration;
 use garwerk_core::units::Plato;
 use spindel_sim::model::fermentation::FermentationProfile;
+use spindel_sim::model::noise::{NoiseParams, SensorNoise};
 use spindel_sim::model::temperature::{
     ControlMode, ControllerParams, VesselParams, WortTemperature, YeastType,
 };
@@ -35,6 +41,10 @@ const COOLING_POWER_W: f64 = 400.0; // Schätzung, Alfa-Laval MK 403 L unbekannt
 const HEATING_POWER_W: f64 = 30.0; // Schätzung, kommt durch die Dämmung im Sud an
 const SWITCHING_DIFF_K: f64 = 0.5;
 const SENSOR_OFFSET_K: f64 = 0.0;
+
+// Spindel
+const NOISE_SCALE: f64 = 1.0; // 0 = ohne Rauschen
+const SEED: u64 = 1;
 
 // Ausgabe
 const SHOW_HOURS: u64 = 240;
@@ -75,6 +85,15 @@ fn main() -> anyhow::Result<()> {
     };
     let mut controlled = WortTemperature::new(vessel.clone(), Some(controller), pitch_c)?;
     let mut uncontrolled = WortTemperature::new(vessel, None, pitch_c)?;
+    let calibration = Calibration::example();
+    let mut noise = SensorNoise::new(
+        NoiseParams {
+            scale: NOISE_SCALE,
+            ..NoiseParams::default()
+        },
+        SEED,
+    )?;
+    let mut max_gravity_error = 0.0_f64;
 
     let dt = Duration::from_secs(STEP_MINUTES * 60);
     let end = Duration::from_secs(SHOW_HOURS * 3600);
@@ -83,14 +102,20 @@ fn main() -> anyhow::Result<()> {
     let mut controlled_range = (f64::MAX, f64::MIN);
 
     println!(
-        "tag,extrakt_plato,rate_plato_pro_tag,aktivitaet,fortschritt,temperatur_c,ungeregelt_c,kuehlen,heizen,gaerwaerme_w"
+        "tag,extrakt_plato,rate_plato_pro_tag,aktivitaet,fortschritt,temperatur_c,ungeregelt_c,kuehlen,heizen,gaerwaerme_w,winkel_grad,winkel_gemessen,extrakt_gemessen,temperatur_gemessen,akku_v,rssi_dbm"
     );
     loop {
         let rate = profile.rate_at(t);
+        let gravity = profile.gravity_at(t);
+        let true_angle = calibration.tilt_for(gravity)?;
+        let measured_angle = noise.angle(true_angle, profile.activity_at(t));
+        let measured_gravity = calibration.gravity_at(measured_angle);
+        max_gravity_error =
+            max_gravity_error.max((measured_gravity.value() - gravity.value()).abs());
         println!(
-            "{:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{:.1}",
+            "{:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{:.1},{:.3},{:.3},{:.3},{:.4},{:.3},{}",
             t.as_secs_f64() / 86_400.0,
-            profile.gravity_at(t).value(),
+            gravity.value(),
             rate,
             profile.activity_at(t),
             profile.progress_at(t),
@@ -99,6 +124,12 @@ fn main() -> anyhow::Result<()> {
             u8::from(controlled.mode() == ControlMode::Cooling),
             u8::from(controlled.mode() == ControlMode::Heating),
             controlled.fermentation_heat_w(rate),
+            true_angle,
+            measured_angle,
+            measured_gravity.value(),
+            noise.temperature(controlled.current_c()),
+            noise.battery(t),
+            noise.rssi(),
         );
         if uncontrolled.current_c() > uncontrolled_peak.1 {
             uncontrolled_peak = (t, uncontrolled.current_c());
@@ -147,6 +178,9 @@ fn main() -> anyhow::Result<()> {
         share(controlled.cooling_runtime()),
         h(controlled.heating_runtime()),
         share(controlled.heating_runtime())
+    );
+    eprintln!(
+        "Spindel:              Rauschen ×{NOISE_SCALE}, größte Abweichung Extrakt {max_gravity_error:.2} °P (Ausreißer)"
     );
     Ok(())
 }

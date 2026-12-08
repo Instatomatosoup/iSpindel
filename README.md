@@ -108,7 +108,7 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 
 | Komponente | Crate / Modul | Aufgabe | Technik | Status |
 |---|---|---|---|---|
-| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟡 Einheiten fertig |
+| Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟢 Einheiten, Payload, Kalibrierung fertig |
 | Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gärkurve fertig |
 | Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
 | Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
@@ -264,7 +264,13 @@ _Wird beim Lernen ergänzt._
 
 **Sudtemperatur** (`model/temperature.rs`): simuliert wird die Temperatur im Sud, also das, was die Spindel misst. Wärmebilanz `C · dT/dt = P_gärung − (C/τ)·(T − T_raum) − P_kühlen·kühlt + P_heizen·heizt`. Die Gärungswärme ist proportional zur Abbaurate (°P/Tag) und zum Volumen, bei 190 L im Gärpeak ca. 17 W. Der Regler arbeitet wie die üblichen Hobby-Regler (STC-1000, Inkbird): Kühlen ab Soll + d, Heizen ab Soll − d, beides aus beim Erreichen des Sollwerts, nie direkt Kühlen ↔ Heizen; optional mit Fühler-Offset. Kühl- oder Heizleistung 0 bedeutet: Gerät nicht vorhanden. Sollwert standardmäßig nach Hefetyp (untergärig 14 °C, obergärig 21 °C), die Abfülltemperatur ist separat einstellbar. Gerechnet wird in internen Teilschritten von höchstens 60 s mit exakter Exponential-Lösung, stabil im Zeitraffer. **Schätzwerte, noch nicht gemessen:** Kühlleistung (400 W), effektive Heizleistung im Sud (30 W: die Decke heizt durch die Dämmung, ein Großteil geht in Boden und Raum), Schaltdifferenz (0,5 K), passive Zeitkonstante des gedämmten Tanks (96 h; Schaumdämmung ergibt grob 2–3 W/K Wärmeverlust, Deckel und Kühlerdurchführung eingerechnet), Gärungswärme (ca. 590 kJ je kg wirklich vergorenem Extrakt, Quelle noch zu prüfen). Raumtemperatur 18 °C ist ein grober Mittelwert.
 
-Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergärig) bzw. `cargo run -p spindel-sim --example kurve -- --obergaerig > kurve_og.csv`. Die CSV enthält Extrakt, Rate, Aktivität, Fortschritt, Sudtemperatur geregelt und ungeregelt, Kühlen/Heizen an/aus und Gärungswärme in W. Auf stderr steht eine Zusammenfassung (Gärpeak, ungeregelter Peak, Regelbereich, Laufzeiten von Kühler und Heizdecke). Profil über die Konstanten in `examples/kurve.rs` anpassen.
+Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergärig) bzw. `cargo run -p spindel-sim --example kurve -- --obergaerig > kurve_og.csv`. Die CSV enthält Extrakt, Rate, Aktivität, Fortschritt, Sudtemperatur geregelt und ungeregelt, Kühlen/Heizen an/aus und Gärungswärme in W. Auf stderr steht eine Zusammenfassung (Gärpeak, ungeregelter Peak, Regelbereich, Laufzeiten von Kühler und Heizdecke). Dazu die Spalten der digitalen Spindel: wahrer und gemessener Winkel, gemessener Extrakt und gemessene Temperatur, Akku und RSSI. Profil, Rauschstärke (`NOISE_SCALE`, 0 = aus) und Startwert des Zufalls über die Konstanten in `examples/kurve.rs` anpassen.
+
+**Payload** (`garwerk-core/src/payload.rs`): Felder und Reihenfolge wie die Original-Firmware (`name`, `ID`, `token` nur wenn gesetzt, `angle`, `temperature`, `temp_units`, `battery`, `gravity`, `interval`, `RSSI`). Beim Einlesen wird auch GravityMon akzeptiert (`rssi` klein, ID als Hex-Text, Zusatzfelder werden ignoriert). `gravity` ist das Ergebnis der Kalibrierformel in der Spindel, die Einheit steht nicht im Paket. Bei uns ist die Formel auf °P kalibriert.
+
+**Kalibrierung** (`garwerk-core/src/calibration.rs`): Polynom `°P = c0 + c1·tilt + c2·tilt² + …` in einem gültigen Winkelbereich, in dem es streng steigen muss (wird geprüft). Die Umkehrung °P → Winkel rechnet eine Bisektion. Die Beispielformel `-0.00031·tilt² + 0.557·tilt − 14.054` stammt aus dem Eingabehinweis im Konfigurationsportal der iSpindel, sie ist **keine echte Kalibrierung** (ca. 26° in Wasser, ca. 49° bei 12 °P).
+
+**Rauschen** (`model/noise.rs`): gerauscht wird der Winkel, nicht der Extrakt, genau wie in der echten Spindel: °P → Winkel → Rauschen → Kalibrierung → °P. Winkel: Normalverteilung, 0,1° in Ruhe plus bis zu 0,4° bei voller Gäraktivität (CO₂-Bläschen), 1 % Ausreißer zwischen 1,5° und 3°. Temperatur: kleines Rauschen und optionaler fester Fühlerfehler, gerundet auf die DS18B20-Auflösung von 0,0625 °C (Datenblatt). Akku: 4,1 V, sinkt 0,02 V pro Tag. RSSI: −70 ± 2 dBm. Alles außer der DS18B20-Auflösung sind **Schätzwerte**. `scale` (Konfiguration `noise`) skaliert alle Streuungen; ein fester Startwert (`seed`) macht die Folge reproduzierbar.
 
 ## Roadmap
 
@@ -273,10 +279,11 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
   - [x] Abhängigkeiten festgelegt und eingetragen
   - [x] README auf Rust umgestellt
   - [x] `garwerk-core`: Einheiten (°P, SG, Vergärungsgrad, ABV)
-  - [ ] `garwerk-core`: Kalibrierung, Payload
+  - [x] `garwerk-core`: Kalibrierung (Polynom + Umkehrung), Payload (Original-Firmware + GravityMon)
   - [x] `spindel-sim`: Gärkurve (modifizierte Gompertz-Funktion, Abbaurate, Aktivität)
   - [x] `spindel-sim`: Sudtemperatur (Gärungswärme, Raum, Regler mit Eintauchkühler und Heizdecke)
-  - [ ] `spindel-sim`: Rauschen, Zeitraffer, Spindel-Tasks, Versand
+  - [x] `spindel-sim`: Rauschen (Winkel, Ausreißer, Temperatur-Auflösung, Akku, RSSI)
+  - [ ] `spindel-sim`: Zeitraffer, Spindel-Tasks, Versand, Konfiguration
 - [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx)
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
@@ -298,6 +305,8 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 | 2026-12-06 | **°Plato** als interne Recheneinheit und primäre Anzeige (Diagramme, Report); SG nur ergänzend | manuell wird in °P gemessen; Vergärungsgrad wird in °P gerechnet |
 | 2026-12-06 | `spindel-sim` und `garwerk` als **lib + bin** | Logik testbar, `main.rs` bleibt schlanker Einstiegspunkt |
 | 2026-12-06 | Sudtemperatur über **Wärmebilanz**: Gärungswärme ∝ Abbaurate und Volumen, Wärmeaustausch mit dem Keller, **Regler mit Kühlen und Heizen** (Eintauchkühler + Heizdecke, Schaltlogik wie STC-1000/Inkbird); Raumtemperatur konstant, keine Rückkopplung auf die Gärung | bildet die echte Anlage (190 L Milchtank, Milchkühler, Heizdecke, Hobby-Regler) ab; schnellere Gärung erzeugt automatisch mehr Wärme |
+| 2026-12-08 | **Rauschen auf den Neigungswinkel**, nicht auf °P; Kalibrierpolynom und Umkehrung in `garwerk-core` | die echte Spindel misst nur den Winkel; so testet der Simulator auch Kalibrierung und Neuberechnung im Server realistisch |
+| 2026-12-08 | Payload liest **Original-Firmware und GravityMon** | beide Firmwares sind verbreitet und unterscheiden sich nur in Details (`RSSI`/`rssi`, ID als Zahl/Text) |
 | 2026-12-06 | Gärkurve als **modifizierte Gompertz-Funktion** (Zwietering et al., 1990) statt logistisch | Standard in der Gärungskinetik; asymmetrisch: früher Höhepunkt, langer Auslauf wie in echten Gärungen |
 
 ## Offene Fragen
@@ -309,6 +318,8 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 - [x] ~~Gravity in °P oder SG als interne Einheit?~~ → °P, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Kriterium für das Gärende?
 - [ ] Reale Werte für die Temperatursimulation: Kühlleistung Alfa-Laval MK 403 L (Typenschild), Leistung der Heizdecke, Reglermodell/Schaltdifferenz; Raumtemperatur im Sommer/Winter (nicht kritisch, Kurve reicht vorerst)
+- [ ] Echte Kalibrierformel der eigenen Spindel (sobald gebaut); bis dahin Beispielformel aus dem iSpindel-Portal
+- [ ] Echte Rauschwerte: Streuung des Winkels in Ruhe und bei starker Gärung (aus den ersten echten Messreihen ableiten)
 - [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
 - [ ] PDF-Report: womit? (z. B. Typst)
 - [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
