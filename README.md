@@ -129,6 +129,17 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 | PETling (Röhrchen) | Schwimmkörper / Gehäuse | |
 | _…_ | | |
 
+### Gäranlage
+| Teil | Zweck | Notiz |
+|---|---|---|
+| Gärtank | 190 L Sud | doppelwandiger Edelstahl-Milchtank, gedämmt |
+| Eintauchkühler | hält die Gärtemperatur (Kühlen) | Milchkühlung Alfa-Laval Typ MK 403 L mit Aggregat; Kühlleistung: _TBD_ (Typenschild) |
+| Heizdecke | unter dem Tank (Heizen), heizt durch die Dämmung | Leistung: unbekannt |
+| Temperaturregler (Hobby-Niveau) | schaltet Kühler und Heizdecke | Modell, Schaltdifferenz und Fühlergenauigkeit: _TBD_ |
+
+Gärtemperaturen: untergärig 14 °C, obergärig 21 °C (Solltemperatur; die Abfülltemperatur kann abweichen).
+Aufstellort: abgeschlossene Garage im Erdgeschoss, als Feierraum ausgebaut und halbwegs gedämmt, im Schnitt ca. 18 °C.
+
 ### Keller-Station
 | Teil | Zweck | Notiz |
 |---|---|---|
@@ -223,7 +234,7 @@ _Wird beim Lernen ergänzt._
 - [ ] Verhält sich nach außen **wie eine echte iSpindel**: gleiches JSON, HTTP POST, konfigurierbare Ziel-URL
 - [x] **Realistische Gärkurve**: Anlaufphase, starker Abfall, Abflachen gegen FG (modifizierte Gompertz-Funktion)
 - [ ] Physikalisch plausibel: Dichte wird über das Kalibrierpolynom in einen **Winkel** zurückgerechnet und gesendet
-- [ ] **Temperatur**: Grundtemperatur plus Erwärmung durch Gäraktivität
+- [x] **Temperatur**: Sudtemperatur aus Gärungswärme, Keller und geregeltem Eintauchkühler
 - [ ] **Messrauschen**: stärker bei hoher Aktivität (CO₂-Bläschen bewegen die Spindel)
 - [ ] **Ausreißer**: gelegentliche Fehlmessungen (Spindel angestoßen)
 - [ ] **Akku** entlädt sich langsam, RSSI schwankt
@@ -238,6 +249,7 @@ _Wird beim Lernen ergänzt._
 |---|---|---|
 | Payload, Einheiten, Kalibrierung | `garwerk-core/src/{payload,units,calibration}.rs` | serde-Structs, Newtypes, reine Funktionen |
 | Gärmodell | `spindel-sim/src/model/fermentation.rs` | reine Funktionen (Gompertz), gut testbar |
+| Sudtemperatur | `spindel-sim/src/model/temperature.rs` | Zustand (Temperatur, Regler) + `step`-Funktion |
 | Rauschen, Ausreißer, Akku, RSSI | `spindel-sim/src/model/noise.rs` | `rand` / `rand_distr` |
 | Zeitraffer | `spindel-sim/src/clock.rs` | Abbildung Simulationszeit ↔ echte Zeit |
 | Eine Spindel | `spindel-sim/src/spindle.rs` | tokio-Task mit eigenem Zustand und `tokio::time::interval` |
@@ -250,7 +262,9 @@ _Wird beim Lernen ergänzt._
 
 **Gärkurve** (`model/fermentation.rs`): modifizierte Gompertz-Funktion nach Zwietering et al. (1990), `y(t) = A · exp(−exp(μm·e/A · (λ − t) + 1))`. Sie ist so normiert, dass sie bei t = 0 exakt bei OG startet und sich FG asymptotisch nähert. Parameter: OG, FG, `lag` = λ (Schnittpunkt der Wendetangente mit der Startlinie) und `duration` (bis ca. 95 % vergoren). Der Wendepunkt (stärkste Gärung) liegt bei ca. 37 % Vergärung, danach folgt ein langer Auslauf. Daraus folgen die Abbaurate in °P/Tag und die normierte Gäraktivität (0–1). Die Aktivität treibt später Temperaturanstieg und Rauschen. Das Modell bekommt nur die Simulationszeit seit dem Anstellen und kennt keine echte Uhr.
 
-Kurve ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (Profil über die Konstanten in `examples/kurve.rs`).
+**Sudtemperatur** (`model/temperature.rs`): simuliert wird die Temperatur im Sud, also das, was die Spindel misst. Wärmebilanz `C · dT/dt = P_gärung − (C/τ)·(T − T_raum) − P_kühlen·kühlt + P_heizen·heizt`. Die Gärungswärme ist proportional zur Abbaurate (°P/Tag) und zum Volumen, bei 190 L im Gärpeak ca. 17 W. Der Regler arbeitet wie die üblichen Hobby-Regler (STC-1000, Inkbird): Kühlen ab Soll + d, Heizen ab Soll − d, beides aus beim Erreichen des Sollwerts, nie direkt Kühlen ↔ Heizen; optional mit Fühler-Offset. Kühl- oder Heizleistung 0 bedeutet: Gerät nicht vorhanden. Sollwert standardmäßig nach Hefetyp (untergärig 14 °C, obergärig 21 °C), die Abfülltemperatur ist separat einstellbar. Gerechnet wird in internen Teilschritten von höchstens 60 s mit exakter Exponential-Lösung, stabil im Zeitraffer. **Schätzwerte, noch nicht gemessen:** Kühlleistung (400 W), effektive Heizleistung im Sud (30 W: die Decke heizt durch die Dämmung, ein Großteil geht in Boden und Raum), Schaltdifferenz (0,5 K), passive Zeitkonstante des gedämmten Tanks (96 h; Schaumdämmung ergibt grob 2–3 W/K Wärmeverlust, Deckel und Kühlerdurchführung eingerechnet), Gärungswärme (ca. 590 kJ je kg wirklich vergorenem Extrakt, Quelle noch zu prüfen). Raumtemperatur 18 °C ist ein grober Mittelwert.
+
+Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergärig) bzw. `cargo run -p spindel-sim --example kurve -- --obergaerig > kurve_og.csv`. Die CSV enthält Extrakt, Rate, Aktivität, Fortschritt, Sudtemperatur geregelt und ungeregelt, Kühlen/Heizen an/aus und Gärungswärme in W. Auf stderr steht eine Zusammenfassung (Gärpeak, ungeregelter Peak, Regelbereich, Laufzeiten von Kühler und Heizdecke). Profil über die Konstanten in `examples/kurve.rs` anpassen.
 
 ## Roadmap
 
@@ -261,7 +275,8 @@ Kurve ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (Profil ü
   - [x] `garwerk-core`: Einheiten (°P, SG, Vergärungsgrad, ABV)
   - [ ] `garwerk-core`: Kalibrierung, Payload
   - [x] `spindel-sim`: Gärkurve (modifizierte Gompertz-Funktion, Abbaurate, Aktivität)
-  - [ ] `spindel-sim`: Temperatur, Rauschen, Zeitraffer, Spindel-Tasks, Versand
+  - [x] `spindel-sim`: Sudtemperatur (Gärungswärme, Raum, Regler mit Eintauchkühler und Heizdecke)
+  - [ ] `spindel-sim`: Rauschen, Zeitraffer, Spindel-Tasks, Versand
 - [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx)
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
@@ -282,6 +297,7 @@ Kurve ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (Profil ü
 | 2026-12-04 | Web-Frontend und PDF-Generierung **vertagt** | wird vor Phase 3 bzw. 4 entschieden |
 | 2026-12-06 | **°Plato** als interne Recheneinheit und primäre Anzeige (Diagramme, Report); SG nur ergänzend | manuell wird in °P gemessen; Vergärungsgrad wird in °P gerechnet |
 | 2026-12-06 | `spindel-sim` und `garwerk` als **lib + bin** | Logik testbar, `main.rs` bleibt schlanker Einstiegspunkt |
+| 2026-12-06 | Sudtemperatur über **Wärmebilanz**: Gärungswärme ∝ Abbaurate und Volumen, Wärmeaustausch mit dem Keller, **Regler mit Kühlen und Heizen** (Eintauchkühler + Heizdecke, Schaltlogik wie STC-1000/Inkbird); Raumtemperatur konstant, keine Rückkopplung auf die Gärung | bildet die echte Anlage (190 L Milchtank, Milchkühler, Heizdecke, Hobby-Regler) ab; schnellere Gärung erzeugt automatisch mehr Wärme |
 | 2026-12-06 | Gärkurve als **modifizierte Gompertz-Funktion** (Zwietering et al., 1990) statt logistisch | Standard in der Gärungskinetik; asymmetrisch: früher Höhepunkt, langer Auslauf wie in echten Gärungen |
 
 ## Offene Fragen
@@ -292,6 +308,7 @@ Kurve ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (Profil ü
 - [ ] Wie kommen die Daten aus dem Keller: nur lokal, Kabel/Powerline oder LoRa?
 - [x] ~~Gravity in °P oder SG als interne Einheit?~~ → °P, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Kriterium für das Gärende?
+- [ ] Reale Werte für die Temperatursimulation: Kühlleistung Alfa-Laval MK 403 L (Typenschild), Leistung der Heizdecke, Reglermodell/Schaltdifferenz; Raumtemperatur im Sommer/Winter (nicht kritisch, Kurve reicht vorerst)
 - [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
 - [ ] PDF-Report: womit? (z. B. Typst)
 - [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
@@ -335,6 +352,7 @@ iSpindel/
     │       └── model/
     │           ├── mod.rs
     │           ├── fermentation.rs
+    │           ├── temperature.rs
     │           └── noise.rs
     └── garwerk/                  # lib + bin: Server  →  cargo server
         ├── migrations/           # sqlx-Migrationen

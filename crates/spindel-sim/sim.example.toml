@@ -15,6 +15,20 @@ lag = "1d"          # Anlaufphase λ (Gompertz)
 duration = "10d"    # ab Anstellen bis ca. 95 % vergoren
 interval = "15m"
 noise = 1.0
+# Tank und Temperatur
+yeast = "untergaerig"    # untergaerig = 14 °C, obergaerig = 21 °C (Sollwert)
+volume_l = 190.0
+ambient_temp = 18.0      # Raum, °C (konstant; Garage/Feierraum, grober Mittelwert)
+pitch_temp = 16.0        # optional, Abfülltemperatur; Standard = Sollwert des Hefetyps
+passive_lag = "96h"      # gedämmter Milchtank ohne Regelung: Zeitkonstante zum Raum (Schätzung)
+
+# Temperaturregler mit Eintauchkühler und Heizdecke (Abschnitt weglassen = ungeregelt)
+[spindle.controller]
+setpoint = 14.0          # optional, Standard = Sollwert des Hefetyps
+switching_diff = 0.5     # K: Kühlen ab Soll + 0.5, Heizen ab Soll − 0.5, aus bei Soll
+cooling_power_w = 400.0  # Schätzung (Alfa-Laval MK 403 L, Leistung unbekannt), 0 = kein Kühler
+heating_power_w = 30.0   # Schätzung, was durch die Dämmung im Sud ankommt, 0 = keine Heizdecke
+sensor_offset = 0.0      # K, Messfehler des Reglerfühlers
 
 [[spindle]]
 name = "iSpindel002"
@@ -25,3 +39,13 @@ lag = "2d"
 duration = "14d"
 interval = "15m"
 noise = 1.0
+yeast = "obergaerig"
+volume_l = 190.0
+ambient_temp = 18.0
+pitch_temp = 18.0        # mit Raumtemperatur abgefüllt, Heizdecke zieht auf 21 °C hoch
+passive_lag = "96h"
+
+[spindle.controller]
+switching_diff = 0.5
+cooling_power_w = 400.0
+heating_power_w = 30.0
