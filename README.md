@@ -56,7 +56,8 @@ Server und Simulator sind zwei getrennte Programme im selben Workspace. Sie lauf
 
 ```bash
 # Terminal 1: Server (Keller-Station), übernimmt die simulierte Zeit des Simulators
-cargo server --accept-sim-time
+# und speichert in eine eigene Test-Datenbank
+cargo server --accept-sim-time --db sim.db
 
 # Terminal 2: digitale iSpindel (einmalig eigene Konfiguration anlegen)
 cp crates/spindel-sim/sim.example.toml sim.toml
@@ -80,6 +81,18 @@ Die echte iSpindel sendet kein `sim_time`; für sie ist es egal, ob der Schalter
 ```
 
 Zeitraffer und Startwert lassen sich beim Simulator auch ohne Änderung der Datei setzen, z. B. `cargo sim --time-lapse 86400` (ein Tag pro Sekunde). Der Server lauscht standardmäßig auf `0.0.0.0:8080`; nur lokal: `cargo server --listen 127.0.0.1:8080 --accept-sim-time`.
+
+### Datenbank
+
+Der Server speichert jede gültige Messung in einer SQLite-Datei, standardmäßig `garwerk.db` im aktuellen Verzeichnis, mit `--db pfad` änderbar. Die Datei wird beim ersten Start angelegt, das Schema (Migrationen in [`crates/garwerk/migrations/`](crates/garwerk/migrations/)) automatisch eingespielt. Beim Start meldet der Server, wie viele Messungen schon drin sind.
+
+Simulator-Daten am besten in eine **eigene Datei** schreiben (`--db sim.db`), damit sie sich nicht mit echten Messungen mischen. Zum Neuanfangen die Datei einfach löschen (Server vorher beenden): `rm sim.db*`. Alle `*.db`-Dateien sind in `.gitignore`.
+
+Reinschauen geht mit dem `sqlite3`-Kommandozeilenwerkzeug (auf macOS vorinstalliert):
+
+```bash
+sqlite3 sim.db "SELECT timestamp, spindle_name, gravity, temperature_c FROM measurements ORDER BY id DESC LIMIT 10"
+```
 
 `cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help` oder `cargo sim -c andere.toml --time-lapse 60 --seed 7`.
 
@@ -129,9 +142,9 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 |---|---|---|---|---|
 | Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟢 Einheiten, Payload, Kalibrierung fertig |
 | Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟢 fertig (Phase 0) |
-| Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | 🟡 Empfang und Ausgabe im Terminal |
+| Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | 🟢 Empfang, Zeitstempel, Speichern |
 | Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
-| Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | ⚪ offen |
+| Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | 🟡 Rohmessungen gespeichert, Sude offen |
 | Web | `garwerk::web` | Live-Dashboard | _offen_ | ⚪ offen |
 | Report | `garwerk::report` | Abschlussreport der Gärung | _offen_ | ⚪ offen |
 | Deployment | – | Pi einrichten, Binary cross-compilen und ausrollen | _offen_ | ⚪ offen |
@@ -301,7 +314,9 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 
 **Spindel und Versand** (`spindle.rs`, `sender.rs`): jede Spindel läuft als eigener tokio-Task: auf den nächsten Messzeitpunkt warten, messen, als JSON per HTTP POST senden. Die Messung selbst (`DigitalSpindle::measure`) ist eine reine Funktion ohne Uhr und Netz. Die Sudtemperatur wird zwischen zwei Messungen in Schritten von höchstens 15 min weitergerechnet, unabhängig vom Messintervall. Jedes Paket trägt `sim_time`. Schlägt das Senden fehl (Server aus, Fehlerantwort, 10 s Zeitlimit), ist die Messung verloren wie bei der echten Spindel; gewarnt wird nur beim Wechsel erreichbar ↔ nicht erreichbar. Einmal pro simuliertem Tag loggt jede Spindel ihren Stand. Optional hört eine Spindel nach `stop_after` (Simulationszeit) auf, sonst läuft sie bis Ctrl-C. Ende-zu-Ende-Test: `tests/ende_zu_ende.rs` mit kleinem axum-Testserver.
 
-**Server-Empfang** (`garwerk/src/ingest/`): axum-Endpunkt `POST /api/ispindel`, lauscht standardmäßig auf `0.0.0.0:8080` (alle Netzwerkschnittstellen, nötig für die echte Spindel im WLAN; `cargo server --listen 127.0.0.1:8080` nur lokal). Aus jedem Paket wird eine Messung mit Zeitstempel: Empfangszeit, oder mit `--accept-sim-time` das `sim_time` des Simulators (siehe [Schnellstart](#simulationszeit-senden-und-empfangen)); das Paket selbst bleibt unverändert. Der Body wird unabhängig vom `Content-Type` als JSON gelesen, damit ein fehlender oder falscher Header keine Messung kostet. Gültige Pakete: `200` und eine Zeile im Terminal; ungültige: `400` mit Fehlertext, im Log eine Warnung mit den ersten 200 Zeichen. Noch keine Speicherung. Ende-zu-Ende-Test: `garwerk/tests/simulator_an_server.rs` (echter Simulator-Versand gegen den Router).
+**Server-Empfang** (`garwerk/src/ingest/`): axum-Endpunkt `POST /api/ispindel`, lauscht standardmäßig auf `0.0.0.0:8080` (alle Netzwerkschnittstellen, nötig für die echte Spindel im WLAN; `cargo server --listen 127.0.0.1:8080` nur lokal). Aus jedem Paket wird eine Messung mit Zeitstempel: Empfangszeit, oder mit `--accept-sim-time` das `sim_time` des Simulators (siehe [Schnellstart](#simulationszeit-senden-und-empfangen)); das Paket selbst bleibt unverändert. Der Body wird unabhängig vom `Content-Type` als JSON gelesen, damit ein fehlender oder falscher Header keine Messung kostet. Gültige Pakete werden gespeichert, dann `200` und eine Zeile im Terminal (mit der neuen Datenbank-ID); ungültige: `400` mit Fehlertext, im Log eine Warnung mit den ersten 200 Zeichen, nichts gespeichert. Schlägt das Speichern fehl: `500` und ein Fehler im Log; die Spindel bekommt also nie `200` für eine verlorene Messung. Ende-zu-Ende-Test: `garwerk/tests/simulator_an_server.rs` (echter Simulator-Versand gegen den Router, prüft danach die Datenbank).
+
+**Speicherung** (`garwerk/src/storage/`, `garwerk/migrations/`): eine Tabelle `measurements`, eine Zeile pro Paket, **Rohdaten** wie gesendet: Zeitstempel und dessen Quelle (`received`/`sim_time`), Spindel-ID (als Text, wegen GravityMon-Hex-IDs) und Name, Winkel, Temperatur in °C, `gravity`, Akku, RSSI, Intervall und das **Original-JSON**. Kein Filter, nichts verworfen: Ausreißer behandelt erst die Verarbeitung (Phase 2), und mit dem Original-JSON lässt sich später alles neu berechnen (z. B. mit korrigierter Kalibrierung). Zeitstempel als UTC-Text fester Breite (`2026-12-08T17:32:11.000Z`), damit sortierbar und mit `sqlite3` lesbar; Index auf (Spindel, Zeit). Ein Sud wird später nur Spindel + Zeitraum sein, die Messtabelle braucht dafür keinen Verweis. SQLite läuft im WAL-Modus (Lesen fürs Dashboard blockiert das Schreiben nicht). Abfragen ohne `query!`-Makros, getestet gegen eine In-Memory-Datenbank.
 
 ## Roadmap
 
@@ -319,7 +334,8 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
   - [x] `spindel-sim`: Spindel-Tasks, Versand (inkl. `sim_time`), Ende-zu-Ende-Test mit Testserver
 - [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx); `sim_time` nur bei eingeschalteter Option übernehmen
   - [x] `garwerk`: Endpunkt `POST /api/ispindel` nimmt Pakete an und gibt sie im Terminal aus (Ende-zu-Ende-Test mit dem Simulator)
-  - [ ] `garwerk`: Speicherung in SQLite, Server-Konfiguration (TOML)
+  - [x] `garwerk`: Speicherung der Rohmessungen in SQLite (`--db`), Migrationen beim Start
+  - [ ] `garwerk`: Server-Konfiguration (TOML)
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
 - [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
@@ -345,6 +361,9 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 | 2026-12-08 | Simulator-Konfiguration als **TOML mit Unterabschnitten** je Spindel (`fermentation`, `tank`, `controller`, `sensor`); unbekannte Felder werden abgelehnt; alles wird beim Start durch die Modelle geprüft | Tippfehler und unmögliche Werte fallen sofort auf; Standardwerte = eigene Anlage, daher bleiben die Einträge kurz |
 | 2026-12-08 | Payload liest **Original-Firmware und GravityMon** | beide Firmwares sind verbreitet und unterscheiden sich nur in Details (`RSSI`/`rssi`, ID als Zahl/Text) |
 | 2026-12-06 | Gärkurve als **modifizierte Gompertz-Funktion** (Zwietering et al., 1990) statt logistisch | Standard in der Gärungskinetik; asymmetrisch: früher Höhepunkt, langer Auslauf wie in echten Gärungen |
+| 2026-12-09 | Datenbank speichert **Rohdaten inkl. Original-JSON**, kein Filter beim Empfang; Sude später als Spindel + Zeitraum, ohne Verweis in der Messtabelle | verworfene Messungen wären für immer weg; Kalibrierung und Filter lassen sich jederzeit neu rechnen; falsche Sud-Zuordnung ist einfach korrigierbar |
+| 2026-12-09 | sqlx **ohne `query!`-Makros**, Abfragen durch Tests abgesichert | die Makros brauchen beim Bauen eine Datenbank oder vorbereitete Dateien, das verkompliziert das Cross-Compile für den Pi |
+| 2026-12-09 | Antwort `200` erst **nach** erfolgreichem Speichern, sonst `500` | die Spindel soll nie eine Bestätigung für eine verlorene Messung bekommen |
 
 ## Offene Fragen
 

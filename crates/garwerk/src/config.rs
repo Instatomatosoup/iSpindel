@@ -1,9 +1,10 @@
 //! Server-Konfiguration: Listen-Adresse, Datenbankpfad, Kalibrierung je Spindel.
 //!
 //! Aktueller Stand: nur die Kommandozeile. Die TOML-Datei folgt, sobald es mehr
-//! einzustellen gibt (Datenbank, Spindeln, `sim_time` erlauben).
+//! einzustellen gibt (Spindeln, Kalibrierung).
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use clap::Parser;
 
@@ -24,6 +25,9 @@ pub struct Cli {
     /// kein `sim_time`.
     #[arg(long)]
     pub accept_sim_time: bool,
+    /// SQLite-Datenbankdatei; wird angelegt, falls sie fehlt.
+    #[arg(long, default_value = "garwerk.db")]
+    pub db: PathBuf,
 }
 
 #[cfg(test)]
@@ -47,5 +51,14 @@ mod tests {
     fn sim_time_standardmaessig_aus() {
         assert!(!Cli::parse_from(["garwerk"]).accept_sim_time);
         assert!(Cli::parse_from(["garwerk", "--accept-sim-time"]).accept_sim_time);
+    }
+
+    #[test]
+    fn datenbankpfad() {
+        assert_eq!(Cli::parse_from(["garwerk"]).db, PathBuf::from("garwerk.db"));
+        assert_eq!(
+            Cli::parse_from(["garwerk", "--db", "/var/lib/garwerk/sim.db"]).db,
+            PathBuf::from("/var/lib/garwerk/sim.db")
+        );
     }
 }

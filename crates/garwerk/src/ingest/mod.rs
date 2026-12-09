@@ -1,14 +1,18 @@
 //! Ingest: HTTP-Endpunkt (axum), empfängt iSpindel-JSON und macht daraus eine
 //! [`Measurement`] mit Zeitstempel.
 //!
-//! Aktueller Stand: jede Messung wird nur im Terminal ausgegeben, noch nicht
-//! gespeichert oder verarbeitet.
+//! Jede gültige Messung wird in der Datenbank gespeichert ([`Storage`]) und als
+//! Zeile im Terminal ausgegeben. Gefiltert oder verworfen wird hier nichts: Rohdaten
+//! bleiben vollständig, Ausreißer behandelt erst die Verarbeitung.
 //!
 //! Der Body wird selbst als JSON gelesen, **unabhängig vom `Content-Type`**: Ob
 //! jede Firmware-Version den Header korrekt setzt, ist nicht geprüft, und ein
 //! falscher Header soll keine Messung kosten.
 //!
-//! Antworten: `200` bei gültigem Paket, `400` mit Fehlertext bei ungültigem JSON.
+//! Antworten:
+//! - `200`: Paket gültig **und gespeichert**
+//! - `400` mit Fehlertext: ungültiges JSON, nichts gespeichert
+//! - `500`: Speichern fehlgeschlagen (Details im Server-Log)
 //!
 //! # Zeitstempel
 //!
@@ -28,6 +32,8 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use chrono::{DateTime, Utc};
 use garwerk_core::payload::{IspindelPayload, TempUnit};
+
+use crate::storage::Storage;
 
 /// Pfad, den man in der iSpindel (und im Simulator) als Ziel einträgt.
 pub const INGEST_PATH: &str = "/api/ispindel";
@@ -85,17 +91,21 @@ impl Measurement {
 }
 
 /// Gemeinsamer Zustand aller Anfragen.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct IngestState {
     options: IngestOptions,
-    /// Hinweis auf ignoriertes `sim_time` nur einmal pro Serverlauf
-    warned_sim_time_ignored: AtomicBool,
+    storage: Storage,
+    sim_time_warning: OnceWarning,
 }
 
-impl IngestState {
+/// Hinweis auf ignoriertes `sim_time` nur einmal pro Serverlauf.
+#[derive(Debug, Default)]
+struct OnceWarning(AtomicBool);
+
+impl OnceWarning {
     /// `true` genau beim ersten Mal, dass `sim_time` ignoriert wird.
     fn first_ignored_sim_time(&self, m: &Measurement) -> bool {
-        m.sim_time_ignored() && !self.warned_sim_time_ignored.swap(true, Ordering::Relaxed)
+        m.sim_time_ignored() && !self.0.swap(true, Ordering::Relaxed)
     }
 }
 
@@ -103,10 +113,11 @@ impl IngestState {
 ///
 /// Muss mit `into_make_service_with_connect_info::<SocketAddr>()` gestartet werden,
 /// damit die Absenderadresse bekannt ist.
-pub fn router(options: IngestOptions) -> Router {
+pub fn router(options: IngestOptions, storage: Storage) -> Router {
     let state = Arc::new(IngestState {
         options,
-        ..IngestState::default()
+        storage,
+        sim_time_warning: OnceWarning::default(),
     });
     Router::new()
         .route(INGEST_PATH, post(receive))
@@ -122,14 +133,31 @@ async fn receive(
     match serde_json::from_slice::<IspindelPayload>(&body) {
         Ok(payload) => {
             let m = Measurement::new(payload, received_at, state.options.accept_sim_time);
-            if state.first_ignored_sim_time(&m) {
+            if state.sim_time_warning.first_ignored_sim_time(&m) {
                 tracing::warn!(
                     "Paket enthält sim_time (Simulator?), der Server nutzt aber die Empfangszeit. \
                      Für Zeitraffer-Zeitstempel mit `cargo server --accept-sim-time` starten."
                 );
             }
-            tracing::info!("{} (von {})", describe(&m), from.ip());
-            Ok(StatusCode::OK)
+            // Gültiges JSON ist UTF-8; lossy nur zur Sicherheit
+            let raw = String::from_utf8_lossy(&body);
+            match state.storage.insert(&m, &raw).await {
+                Ok(id) => {
+                    tracing::info!("#{id} {} (von {})", describe(&m), from.ip());
+                    Ok(StatusCode::OK)
+                }
+                Err(e) => {
+                    tracing::error!(
+                        "Messung NICHT gespeichert: {e}; {} (von {})",
+                        describe(&m),
+                        from.ip()
+                    );
+                    Err((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Messung konnte nicht gespeichert werden".to_owned(),
+                    ))
+                }
+            }
         }
         Err(e) => {
             tracing::warn!(
@@ -192,23 +220,26 @@ mod tests {
     use super::*;
     use garwerk_core::payload::DeviceId;
 
-    /// Startet den Router auf einem freien Port, liefert die Ziel-URL.
+    /// Startet den Router mit leerer In-Memory-Datenbank auf einem freien Port.
+    /// Liefert die Ziel-URL.
     async fn start() -> String {
-        start_with(IngestOptions::default()).await
+        start_with(IngestOptions::default()).await.0
     }
 
-    async fn start_with(options: IngestOptions) -> String {
+    async fn start_with(options: IngestOptions) -> (String, Storage) {
+        let storage = Storage::open_in_memory().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}{INGEST_PATH}", listener.local_addr().unwrap());
+        let app = router(options, storage.clone());
         tokio::spawn(async move {
             axum::serve(
                 listener,
-                router(options).into_make_service_with_connect_info::<SocketAddr>(),
+                app.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .await
             .unwrap();
         });
-        url
+        (url, storage)
     }
 
     async fn post_raw(url: &str, body: &str, content_type: Option<&str>) -> reqwest::Response {
@@ -250,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn ungueltiges_json_gibt_400_mit_grund() {
-        let url = start().await;
+        let (url, storage) = start_with(IngestOptions::default()).await;
         let res = post_raw(&url, r#"{"name":"x"}"#, None).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let text = res.text().await.unwrap();
@@ -258,6 +289,31 @@ mod tests {
 
         let res = post_raw(&url, "kein json", None).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(storage.count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn gueltiges_paket_wird_gespeichert() {
+        let (url, storage) = start_with(IngestOptions::default()).await;
+        let before = Utc::now();
+        assert_eq!(
+            post_raw(&url, ORIGINAL, None).await.status(),
+            StatusCode::OK
+        );
+        let after = Utc::now();
+
+        let stored = storage.between("1234567", before, after).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].source, TimestampSource::Received);
+        assert_eq!(stored[0].payload.gravity, 11.8);
+    }
+
+    #[tokio::test]
+    async fn speicherfehler_gibt_500() {
+        let (url, storage) = start_with(IngestOptions::default()).await;
+        storage.close().await;
+        let res = post_raw(&url, ORIGINAL, None).await;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]
@@ -325,7 +381,7 @@ mod tests {
 
     #[test]
     fn hinweis_auf_ignoriertes_sim_time_nur_einmal() {
-        let state = IngestState::default();
+        let state = OnceWarning::default();
         let with_sim = Measurement::new(payload(Some(SIM)), received(), false);
         let without = Measurement::new(payload(None), received(), false);
         assert!(!state.first_ignored_sim_time(&without));
@@ -353,9 +409,22 @@ mod tests {
     #[tokio::test]
     async fn mit_und_ohne_schalter_wird_angenommen() {
         let body = serde_json::to_string(&payload(Some(SIM))).unwrap();
-        for accept_sim_time in [true, false] {
-            let url = start_with(IngestOptions { accept_sim_time }).await;
+        for (accept_sim_time, expected) in [
+            (true, TimestampSource::SimTime),
+            (false, TimestampSource::Received),
+        ] {
+            let (url, storage) = start_with(IngestOptions { accept_sim_time }).await;
             assert_eq!(post_raw(&url, &body, None).await.status(), StatusCode::OK);
+            let all = storage
+                .between(
+                    "1002",
+                    "2000-01-01T00:00:00Z".parse().unwrap(),
+                    "2100-01-01T00:00:00Z".parse().unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].source, expected);
         }
     }
 

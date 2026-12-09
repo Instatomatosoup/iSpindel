@@ -6,6 +6,7 @@ use anyhow::Context;
 use clap::Parser;
 use garwerk::config::Cli;
 use garwerk::ingest::{self, INGEST_PATH, IngestOptions};
+use garwerk::storage::Storage;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -16,6 +17,15 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let storage = Storage::open(&cli.db)
+        .await
+        .with_context(|| format!("Datenbank {} nicht nutzbar", cli.db.display()))?;
+    tracing::info!(
+        "Datenbank: {} ({} Messungen gespeichert)",
+        cli.db.display(),
+        storage.count().await?
+    );
+
     let listener = tokio::net::TcpListener::bind(cli.listen)
         .await
         .with_context(|| format!("kann nicht auf {} lauschen (Port belegt?)", cli.listen))?;
@@ -34,7 +44,8 @@ async fn main() -> anyhow::Result<()> {
 
     axum::serve(
         listener,
-        ingest::router(options).into_make_service_with_connect_info::<SocketAddr>(),
+        ingest::router(options, storage.clone())
+            .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async {
         // Schlägt das Abfangen fehl, läuft der Server einfach weiter bis zum Kill
@@ -43,5 +54,7 @@ async fn main() -> anyhow::Result<()> {
         }
     })
     .await?;
+    // Sauber schließen: SQLite schreibt das WAL zurück in die Datenbankdatei
+    storage.close().await;
     Ok(())
 }

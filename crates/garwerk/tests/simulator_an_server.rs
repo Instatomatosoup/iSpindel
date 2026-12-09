@@ -1,10 +1,11 @@
-//! Ende-zu-Ende: digitale Spindel (spindel-sim) → HTTP → Ingest-Endpunkt des Servers.
+//! Ende-zu-Ende: digitale Spindel (spindel-sim) → HTTP → Ingest-Endpunkt → Datenbank.
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use clap::Parser;
-use garwerk::ingest::{self, INGEST_PATH, IngestOptions};
+use garwerk::ingest::{self, INGEST_PATH, IngestOptions, TimestampSource};
+use garwerk::storage::Storage;
 use spindel_sim::clock::SimClock;
 use spindel_sim::config::{Cli, SimConfig};
 use spindel_sim::sender::HttpSender;
@@ -12,15 +13,19 @@ use spindel_sim::spindle::{self, DigitalSpindle, RunSummary};
 
 #[tokio::test]
 async fn simulator_sendet_einen_tag_an_den_server() {
+    let storage = Storage::open_in_memory().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}{INGEST_PATH}", listener.local_addr().unwrap());
+    let app = ingest::router(
+        IngestOptions {
+            accept_sim_time: true,
+        },
+        storage.clone(),
+    );
     tokio::spawn(async move {
         axum::serve(
             listener,
-            ingest::router(IngestOptions {
-                accept_sim_time: true,
-            })
-            .into_make_service_with_connect_info::<SocketAddr>(),
+            app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
         .unwrap();
@@ -58,4 +63,22 @@ async fn simulator_sendet_einen_tag_an_den_server() {
             failed: 0
         }
     );
+
+    // Alle 97 gespeichert, mit Simulationszeit im 15-min-Takt über genau einen Tag
+    let stored = storage
+        .between(
+            "1001",
+            "2000-01-01T00:00:00Z".parse().unwrap(),
+            "2100-01-01T00:00:00Z".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 97);
+    assert!(stored.iter().all(|m| m.source == TimestampSource::SimTime));
+    for pair in stored.windows(2) {
+        assert_eq!(
+            pair[1].timestamp - pair[0].timestamp,
+            chrono::TimeDelta::minutes(15)
+        );
+    }
 }
