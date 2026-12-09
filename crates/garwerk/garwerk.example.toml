@@ -1,0 +1,31 @@
+# Gärwerk-Server: Beispielkonfiguration
+#
+# Benutzen: kopieren und anpassen
+#   cp crates/garwerk/garwerk.example.toml garwerk.toml
+#   cargo server                      # liest ./garwerk.toml automatisch
+#   cargo server -c pfad/zur/datei.toml
+#
+# Ohne Datei laufen die Standardwerte (= die Werte hier). Kommandozeilen-Optionen
+# (--listen, --db, --accept-sim-time) überschreiben die Datei.
+# Unbekannte Schlüssel werden abgelehnt, Tippfehler fallen also sofort auf.
+
+[server]
+# Adresse und Port. 0.0.0.0 = alle Netzwerkschnittstellen (nötig, damit die
+# echte Spindel im WLAN den Server erreicht); 127.0.0.1 = nur dieser Rechner.
+# In der iSpindel: Typ "HTTP", Server = IP des Pi, Port 8080, Pfad /api/ispindel
+listen = "0.0.0.0:8080"
+
+# sim_time aus dem Paket als Zeitstempel übernehmen statt der Empfangszeit.
+# Nur zum Testen mit dem Simulator im Zeitraffer; echte Spindeln senden kein sim_time.
+accept_sim_time = false
+
+[database]
+# SQLite-Datei, wird angelegt, falls sie fehlt. Ein relativer Pfad gilt relativ
+# zum Verzeichnis DIESER Datei (nicht zum Startverzeichnis).
+# Auf dem Pi z. B.: path = "/var/lib/garwerk/garwerk.db"
+path = "garwerk.db"
+
+[log]
+# error | warn | info | debug | trace | off, oder Direktiven wie "info,sqlx=warn".
+# Die Umgebungsvariable RUST_LOG hat Vorrang.
+level = "info"

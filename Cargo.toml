@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 # intern
 garwerk-core = { path = "crates/garwerk-core" }
+spindel-sim = { path = "crates/spindel-sim" }
 
 # Async & Netzwerk
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "signal", "net"] }

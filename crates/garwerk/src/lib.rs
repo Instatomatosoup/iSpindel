@@ -1,5 +1,6 @@
 //! Gärwerk-Server als Bibliothek. `main.rs` ist nur der Einstiegspunkt.
 
+pub mod clock;
 pub mod config;
 pub mod ingest;
 pub mod processing;

@@ -23,3 +23,9 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# HTTP-Client für Endpunkt-Tests
+reqwest.workspace = true
+# Ende-zu-Ende: echter Simulator-Versand gegen den Server
+spindel-sim.workspace = true
