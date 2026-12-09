@@ -55,13 +55,31 @@ Voraussetzung: Rust-Toolchain über [rustup](https://rustup.rs/) installiert.
 Server und Simulator sind zwei getrennte Programme im selben Workspace. Sie laufen parallel, jeweils in einem eigenen Terminal:
 
 ```bash
-# Terminal 1: Server (Keller-Station)
-cargo server
+# Terminal 1: Server (Keller-Station), übernimmt die simulierte Zeit des Simulators
+cargo server --accept-sim-time
 
 # Terminal 2: digitale iSpindel (einmalig eigene Konfiguration anlegen)
 cp crates/spindel-sim/sim.example.toml sim.toml
 cargo sim
 ```
+
+### Simulationszeit senden und empfangen
+
+Der Simulator schickt in jedem Paket automatisch `sim_time` mit: die simulierte Uhrzeit der Messung (Start + Simulationszeit, im Zeitraffer also z. B. 10 Tage in 10 Minuten). Dafür ist nichts einzustellen. Ob der Server sie verwendet, entscheidet **er**:
+
+| Befehl | Zeitstempel der Messung | Wofür |
+|---|---|---|
+| `cargo server --accept-sim-time` | `sim_time` aus dem Paket (falls vorhanden, sonst Empfangszeit) | Testen mit dem Simulator im Zeitraffer |
+| `cargo server` | immer die Empfangszeit; `sim_time` wird ignoriert (einmalige Warnung im Log) | Normalbetrieb mit echter Spindel |
+
+Die echte iSpindel sendet kein `sim_time`; für sie ist es egal, ob der Schalter gesetzt ist. Die Terminal-Zeile des Servers zeigt, welcher Zeitstempel gilt:
+
+```text
+2027-01-20 15:36:00 UTC (sim_time) „Pils“ (ID 1002): 2.44 °P, …
+2026-12-08 17:49:31 UTC (Empfang) „Pils“ (ID 1002): 2.44 °P, …, sim_time ignoriert
+```
+
+Zeitraffer und Startwert lassen sich beim Simulator auch ohne Änderung der Datei setzen, z. B. `cargo sim --time-lapse 86400` (ein Tag pro Sekunde). Der Server lauscht standardmäßig auf `0.0.0.0:8080`; nur lokal: `cargo server --listen 127.0.0.1:8080 --accept-sim-time`.
 
 `cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help` oder `cargo sim -c andere.toml --time-lapse 60 --seed 7`.
 
@@ -110,8 +128,8 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 | Komponente | Crate / Modul | Aufgabe | Technik | Status |
 |---|---|---|---|---|
 | Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟢 Einheiten, Payload, Kalibrierung fertig |
-| Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟡 Gärkurve fertig |
-| Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | ⚪ offen |
+| Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟢 fertig (Phase 0) |
+| Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | 🟡 Empfang und Ausgabe im Terminal |
 | Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
 | Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | ⚪ offen |
 | Web | `garwerk::web` | Live-Dashboard | _offen_ | ⚪ offen |
@@ -202,7 +220,9 @@ Die iSpindel kann per HTTP ein JSON-Objekt an einen frei konfigurierbaren Server
 | `interval` | Sendeintervall in Sekunden (dazwischen Deep Sleep) |
 | `RSSI` | WLAN-Signalstärke |
 
-> ⚠️ Die echte Spindel sendet **keinen Zeitstempel**, den setzt der Empfänger.
+> ⚠️ Die echte Spindel sendet **keinen Zeitstempel**, den setzt der Empfänger. Nur der Simulator schickt zusätzlich `sim_time` (siehe Decision Log).
+
+Endpunkt im Server: `POST /api/ispindel`, Port 8080. In der echten iSpindel als HTTP-Ziel eintragen: Server = IP des Pi, Port 8080, Pfad `/api/ispindel`.
 
 ## Netzwerk im Keller
 
@@ -281,6 +301,8 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 
 **Spindel und Versand** (`spindle.rs`, `sender.rs`): jede Spindel läuft als eigener tokio-Task: auf den nächsten Messzeitpunkt warten, messen, als JSON per HTTP POST senden. Die Messung selbst (`DigitalSpindle::measure`) ist eine reine Funktion ohne Uhr und Netz. Die Sudtemperatur wird zwischen zwei Messungen in Schritten von höchstens 15 min weitergerechnet, unabhängig vom Messintervall. Jedes Paket trägt `sim_time`. Schlägt das Senden fehl (Server aus, Fehlerantwort, 10 s Zeitlimit), ist die Messung verloren wie bei der echten Spindel; gewarnt wird nur beim Wechsel erreichbar ↔ nicht erreichbar. Einmal pro simuliertem Tag loggt jede Spindel ihren Stand. Optional hört eine Spindel nach `stop_after` (Simulationszeit) auf, sonst läuft sie bis Ctrl-C. Ende-zu-Ende-Test: `tests/ende_zu_ende.rs` mit kleinem axum-Testserver.
 
+**Server-Empfang** (`garwerk/src/ingest/`): axum-Endpunkt `POST /api/ispindel`, lauscht standardmäßig auf `0.0.0.0:8080` (alle Netzwerkschnittstellen, nötig für die echte Spindel im WLAN; `cargo server --listen 127.0.0.1:8080` nur lokal). Aus jedem Paket wird eine Messung mit Zeitstempel: Empfangszeit, oder mit `--accept-sim-time` das `sim_time` des Simulators (siehe [Schnellstart](#simulationszeit-senden-und-empfangen)); das Paket selbst bleibt unverändert. Der Body wird unabhängig vom `Content-Type` als JSON gelesen, damit ein fehlender oder falscher Header keine Messung kostet. Gültige Pakete: `200` und eine Zeile im Terminal; ungültige: `400` mit Fehlertext, im Log eine Warnung mit den ersten 200 Zeichen. Noch keine Speicherung. Ende-zu-Ende-Test: `garwerk/tests/simulator_an_server.rs` (echter Simulator-Versand gegen den Router).
+
 ## Roadmap
 
 - [x] **Phase 0:** Doku, Setup, digitale iSpindel
@@ -296,6 +318,8 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
   - [x] `spindel-sim`: Zeitraffer (`clock.rs`)
   - [x] `spindel-sim`: Spindel-Tasks, Versand (inkl. `sim_time`), Ende-zu-Ende-Test mit Testserver
 - [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx); `sim_time` nur bei eingeschalteter Option übernehmen
+  - [x] `garwerk`: Endpunkt `POST /api/ispindel` nimmt Pakete an und gibt sie im Terminal aus (Ende-zu-Ende-Test mit dem Simulator)
+  - [ ] `garwerk`: Speicherung in SQLite, Server-Konfiguration (TOML)
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
 - [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
@@ -338,16 +362,6 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 - [ ] PDF-Report: womit? (z. B. Typst)
 - [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
 - [ ] _…_
-
-## Lernressourcen
-
-- [The Rust Programming Language („The Book“)](https://doc.rust-lang.org/book/)
-- [Rust by Example](https://doc.rust-lang.org/rust-by-example/)
-- [Exercism – Rust Track](https://exercism.org/tracks/rust)
-- [Tokio Tutorial](https://tokio.rs/tokio/tutorial)
-- [axum Dokumentation](https://docs.rs/axum)
-- [sqlx Dokumentation](https://docs.rs/sqlx)
-- [iSpindel (GitHub)](https://github.com/universam1/iSpindel)
 
 ## Projektstruktur
 
