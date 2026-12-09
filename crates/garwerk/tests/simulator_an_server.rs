@@ -19,6 +19,7 @@ async fn simulator_sendet_einen_tag_an_den_server() {
     let app = ingest::router(
         IngestOptions {
             accept_sim_time: true,
+            ..IngestOptions::default()
         },
         storage.clone(),
     );

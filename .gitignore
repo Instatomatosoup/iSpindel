@@ -15,5 +15,6 @@ docs/
 # debug files
 kurve.csv
 
-# examples, testing
+# examples, testing (Vorlagen: *.example.toml)
 sim.toml
+garwerk.toml

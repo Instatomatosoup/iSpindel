@@ -82,9 +82,33 @@ Die echte iSpindel sendet kein `sim_time`; für sie ist es egal, ob der Schalter
 
 Zeitraffer und Startwert lassen sich beim Simulator auch ohne Änderung der Datei setzen, z. B. `cargo sim --time-lapse 86400` (ein Tag pro Sekunde). Der Server lauscht standardmäßig auf `0.0.0.0:8080`; nur lokal: `cargo server --listen 127.0.0.1:8080 --accept-sim-time`.
 
+### Server-Konfiguration
+
+Der Server läuft ohne Konfigurationsdatei mit Standardwerten. Für feste Einstellungen (vor allem auf dem Pi) gibt es eine TOML-Datei, Vorlage [`crates/garwerk/garwerk.example.toml`](crates/garwerk/garwerk.example.toml):
+
+```bash
+cp crates/garwerk/garwerk.example.toml garwerk.toml   # wird dann automatisch gelesen
+cargo server -c /pfad/zu/garwerk.toml                 # oder ausdrücklich angeben
+```
+
+| Abschnitt / Schlüssel | Standard | Kommandozeile | Bedeutung |
+|---|---|---|---|
+| `[server] listen` | `0.0.0.0:8080` | `--listen` | Adresse und Port; `0.0.0.0` = aus dem WLAN erreichbar |
+| `[server] accept_sim_time` | `false` | `--accept-sim-time` | `sim_time` des Simulators als Zeitstempel übernehmen |
+| `[database] path` | `garwerk.db` | `--db` | SQLite-Datei |
+| `[log] level` | `info` | (`RUST_LOG`) | `error` … `trace` oder Direktiven wie `info,sqlx=warn` |
+
+- **Vorrang:** Kommandozeile > Datei > Standardwert. `RUST_LOG` hat Vorrang vor `[log] level`.
+- **Welche Datei:** ohne `-c` die Datei `garwerk.toml` im aktuellen Verzeichnis, falls vorhanden; sonst Standardwerte (steht beim Start im Log). Eine mit `-c` angegebene Datei muss existieren.
+- **Relative Pfade in der Datei** gelten relativ zum Verzeichnis der Datei, nicht zum Startverzeichnis (als systemd-Dienst wäre das `/`). Auf der Kommandozeile gelten sie wie üblich relativ zum Startverzeichnis.
+- **Tippfehler** (unbekannte Schlüssel, falsche Werte, unbekannte Log-Stufe) brechen den Start mit Fehlermeldung ab.
+- `garwerk.toml` steht in `.gitignore`, ins Repo kommt nur die Vorlage.
+
+Beim Start prüft der Server außerdem die **Systemuhr** (siehe [Keller-Station](#keller-station)).
+
 ### Datenbank
 
-Der Server speichert jede gültige Messung in einer SQLite-Datei, standardmäßig `garwerk.db` im aktuellen Verzeichnis, mit `--db pfad` änderbar. Die Datei wird beim ersten Start angelegt, das Schema (Migrationen in [`crates/garwerk/migrations/`](crates/garwerk/migrations/)) automatisch eingespielt. Beim Start meldet der Server, wie viele Messungen schon drin sind.
+Der Server speichert jede gültige Messung in einer SQLite-Datei, standardmäßig `garwerk.db` im aktuellen Verzeichnis, mit `--db pfad` oder `[database] path` änderbar. Die Datei wird beim ersten Start angelegt, das Schema (Migrationen in [`crates/garwerk/migrations/`](crates/garwerk/migrations/)) automatisch eingespielt. Beim Start meldet der Server, wie viele Messungen schon drin sind.
 
 Simulator-Daten am besten in eine **eigene Datei** schreiben (`--db sim.db`), damit sie sich nicht mit echten Messungen mischen. Zum Neuanfangen die Datei einfach löschen (Server vorher beenden): `rm sim.db*`. Alle `*.db`-Dateien sind in `.gitignore`.
 
@@ -175,10 +199,18 @@ Aufstellort: abgeschlossene Garage im Erdgeschoss, als Feierraum ausgebaut und h
 ### Keller-Station
 | Teil | Zweck | Notiz |
 |---|---|---|
-| Raspberry Pi (Modell TBD: Zero 2 W / 4 / 5) | Server + Access Point | läuft mit Raspberry Pi OS, Rust-Binary per Cross-Compile |
+| Raspberry Pi (Modell TBD: Zero 2 W / 4 / 5) oder Orange Pi | Server + Access Point | Raspberry Pi OS bzw. Armbian, Rust-Binary per Cross-Compile |
 | microSD-Karte | Speicher | |
 | Netzteil | | |
+| **RTC-Modul DS3231** (I²C) + Knopfzelle | Uhrzeit ohne Internet | **nötig**, siehe unten; entfällt beim Raspberry Pi 5 (Uhr eingebaut, nur Pufferbatterie nötig) |
 | _optional:_ Powerline / LoRa-Module | Verbindung nach oben | siehe [Offene Fragen](#offene-fragen) |
+
+**Warum ein RTC-Modul:** Raspberry Pi (außer Pi 5) und die meisten Orange Pi haben keine batteriegepufferte Uhr. Mit Internet stellt das System die Uhr per NTP; im Keller ist der Pi aber sein eigener Access Point, ohne Internet. Nach jedem Stromausfall oder Neustart stimmt die Uhr dann nicht, und weil die iSpindel keinen Zeitstempel sendet, wären **alle Empfangszeiten falsch**: Diagramme, Gärdauer und Report kaputt.
+
+- **DS3231-Modul** (ein paar Euro): an die I²C-Pins (3,3 V, GND, SDA, SCL). Unter Raspberry Pi OS in `/boot/firmware/config.txt` `dtoverlay=i2c-rtc,ds3231` eintragen, dann liest das System die Zeit beim Booten aus dem Modul. Einmal mit Internet die Uhr stellen, danach hält die Knopfzelle sie. Bei Orange Pi/Armbian hängt die Einrichtung vom Board ab (_noch zu prüfen_).
+- **Achtung, Knopfzelle:** Viele günstige DS3231-Module (Platine „ZS-042“) haben eine Ladeschaltung für **wiederaufladbare** LIR2032. Mit einer normalen CR2032 dort entweder die Ladeschaltung (Widerstand/Diode) entfernen oder eine LIR2032 einsetzen. Vor dem Kauf prüfen.
+- **Raspberry Pi 5:** hat die Uhr eingebaut; für den Betrieb ohne Strom fehlt nur die Pufferbatterie am Anschluss „BAT“ (offizielle „RTC Battery“).
+- **Software-Seite:** Der Server warnt beim Start und beim Empfang, wenn die Systemuhr **vor dem Build-Zeitpunkt** des Programms steht; die Uhr ist dann sicher falsch (Messungen werden trotzdem gespeichert). Eine Uhr, die nur „etwas“ falsch geht, erkennt er nicht: Raspberry Pi OS stellt beim Booten ohne RTC die zuletzt gespeicherte Zeit wieder her (`fake-hwclock`), die liegt meist nach dem Build-Zeitpunkt. Darum ersetzt die Warnung das RTC-Modul nicht.
 
 ## Software & Werkzeuge
 
@@ -318,6 +350,10 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 
 **Speicherung** (`garwerk/src/storage/`, `garwerk/migrations/`): eine Tabelle `measurements`, eine Zeile pro Paket, **Rohdaten** wie gesendet: Zeitstempel und dessen Quelle (`received`/`sim_time`), Spindel-ID (als Text, wegen GravityMon-Hex-IDs) und Name, Winkel, Temperatur in °C, `gravity`, Akku, RSSI, Intervall und das **Original-JSON**. Kein Filter, nichts verworfen: Ausreißer behandelt erst die Verarbeitung (Phase 2), und mit dem Original-JSON lässt sich später alles neu berechnen (z. B. mit korrigierter Kalibrierung). Zeitstempel als UTC-Text fester Breite (`2026-12-08T17:32:11.000Z`), damit sortierbar und mit `sqlite3` lesbar; Index auf (Spindel, Zeit). Ein Sud wird später nur Spindel + Zeitraum sein, die Messtabelle braucht dafür keinen Verweis. SQLite läuft im WAL-Modus (Lesen fürs Dashboard blockiert das Schreiben nicht). Abfragen ohne `query!`-Makros, getestet gegen eine In-Memory-Datenbank.
 
+**Server-Konfiguration** (`garwerk/src/config.rs`, `garwerk/garwerk.example.toml`): Abschnitte `[server]`, `[database]`, `[log]`, siehe [Schnellstart](#server-konfiguration). Spindeln mit Kalibrierpolynom kommen in Phase 2 dazu, wenn der Server `gravity` aus dem Winkel neu berechnet. Farbcodes im Log nur, wenn ein Terminal angeschlossen ist (sonst landen sie als Steuerzeichen im systemd-Journal).
+
+**Uhrzeit-Prüfung** (`garwerk/src/clock.rs`, `garwerk/build.rs`): Das Build-Skript speichert den Build-Zeitpunkt im Programm. Steht die Systemuhr davor, warnt der Server beim Start und beim ersten betroffenen Paket, und meldet, sobald die Uhr wieder stimmt. Hintergrund: [Keller-Station](#keller-station).
+
 ## Roadmap
 
 - [x] **Phase 0:** Doku, Setup, digitale iSpindel
@@ -332,14 +368,14 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
   - [x] `spindel-sim`: Konfiguration (TOML + Kommandozeile, Beispielspindeln Altbier und Pils)
   - [x] `spindel-sim`: Zeitraffer (`clock.rs`)
   - [x] `spindel-sim`: Spindel-Tasks, Versand (inkl. `sim_time`), Ende-zu-Ende-Test mit Testserver
-- [ ] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx); `sim_time` nur bei eingeschalteter Option übernehmen
+- [x] **Phase 1:** Empfänger (HTTP-Endpunkt mit axum) + Speicherung in SQLite (sqlx); `sim_time` nur bei eingeschalteter Option übernehmen
   - [x] `garwerk`: Endpunkt `POST /api/ispindel` nimmt Pakete an und gibt sie im Terminal aus (Ende-zu-Ende-Test mit dem Simulator)
   - [x] `garwerk`: Speicherung der Rohmessungen in SQLite (`--db`), Migrationen beim Start
-  - [ ] `garwerk`: Server-Konfiguration (TOML)
+  - [x] `garwerk`: Server-Konfiguration (TOML + Kommandozeile), Uhrzeit-Prüfung gegen Build-Zeitpunkt
 - [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
 - [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
 - [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
-- [ ] **Phase 5:** Hardware: echte iSpindel, Pi als Access Point, Cross-Compile und Deployment
+- [ ] **Phase 5:** Hardware: echte iSpindel, Pi als Access Point mit RTC-Modul, Cross-Compile und Deployment (systemd-Dienst, Konfiguration in `/etc/garwerk/`)
 - [ ] **Phase 6 (Extras):** Store-and-Forward nach oben, Temperatursteuerung, mehrere Gärbehälter
 
 ## Entscheidungen (Decision Log)
@@ -364,10 +400,12 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 | 2026-12-09 | Datenbank speichert **Rohdaten inkl. Original-JSON**, kein Filter beim Empfang; Sude später als Spindel + Zeitraum, ohne Verweis in der Messtabelle | verworfene Messungen wären für immer weg; Kalibrierung und Filter lassen sich jederzeit neu rechnen; falsche Sud-Zuordnung ist einfach korrigierbar |
 | 2026-12-09 | sqlx **ohne `query!`-Makros**, Abfragen durch Tests abgesichert | die Makros brauchen beim Bauen eine Datenbank oder vorbereitete Dateien, das verkompliziert das Cross-Compile für den Pi |
 | 2026-12-09 | Antwort `200` erst **nach** erfolgreichem Speichern, sonst `500` | die Spindel soll nie eine Bestätigung für eine verlorene Messung bekommen |
+| 2026-12-09 | Server-Konfiguration als **TOML mit `[server]`, `[database]`, `[log]`**; Kommandozeile > Datei > Standard; ohne Datei Standardwerte; relative Pfade relativ zur Datei | `cargo server` läuft ohne Vorbereitung; auf dem Pi (systemd, Startverzeichnis `/`) landet die Datenbank trotzdem am richtigen Ort; nur Einstellungen, die der Server auch nutzt |
+| 2026-12-09 | **RTC-Modul** (DS3231, beim Pi 5 eingebaut) ist Pflicht-Hardware; Server warnt, wenn die Uhr vor dem Build-Zeitpunkt steht | ohne Internet und ohne RTC sind nach einem Stromausfall alle Empfangszeiten falsch; die Software kann das nur grob erkennen |
 
 ## Offene Fragen
 
-- [ ] Welcher Raspberry Pi? (Stromverbrauch, Preis)
+- [ ] Welcher Einplatinenrechner? Raspberry Pi (Zero 2 W / 4 / 5) oder Orange Pi (Stromverbrauch, Preis, RTC eingebaut?)
 - [x] ~~Welche Rust-Module für welche Aufgaben?~~ → siehe [Decision Log](#entscheidungen-decision-log)
 - [x] ~~Monorepo oder getrennte Projekte?~~ → Cargo-Workspace
 - [ ] Wie kommen die Daten aus dem Keller: nur lokal, Kabel/Powerline oder LoRa?
@@ -413,11 +451,14 @@ iSpindel/
     │           ├── temperature.rs
     │           └── noise.rs
     └── garwerk/                  # lib + bin: Server  →  cargo server
+        ├── garwerk.example.toml  # Vorlage Server-Konfiguration
+        ├── build.rs              # Build-Zeitpunkt für die Uhrzeit-Prüfung
         ├── migrations/           # sqlx-Migrationen
         └── src/
             ├── lib.rs
             ├── main.rs           # nur Einstiegspunkt
-            ├── config.rs
+            ├── config.rs         # TOML + Kommandozeile
+            ├── clock.rs          # Plausibilität der Systemuhr
             ├── ingest/           # HTTP-Endpunkt (axum)
             ├── processing/       # Filter, Kalman, Gärende
             ├── storage/          # SQLite (sqlx)

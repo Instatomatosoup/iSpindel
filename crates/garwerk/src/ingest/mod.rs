@@ -33,6 +33,7 @@ use axum::routing::post;
 use chrono::{DateTime, Utc};
 use garwerk_core::payload::{IspindelPayload, TempUnit};
 
+use crate::clock::ClockCheck;
 use crate::storage::Storage;
 
 /// Pfad, den man in der iSpindel (und im Simulator) als Ziel einträgt.
@@ -46,6 +47,9 @@ const LOG_PREVIEW_CHARS: usize = 200;
 pub struct IngestOptions {
     /// `sim_time` aus dem Paket als Zeitstempel übernehmen (nur für den Simulator)
     pub accept_sim_time: bool,
+    /// Warnen, wenn die Systemuhr beim Empfang vor diesem Zeitpunkt steht
+    /// (im Server: Build-Zeitpunkt, siehe [`crate::clock`]). `None`: keine Prüfung.
+    pub clock_not_before: Option<DateTime<Utc>>,
 }
 
 /// Woher der Zeitstempel einer Messung stammt.
@@ -96,6 +100,7 @@ struct IngestState {
     options: IngestOptions,
     storage: Storage,
     sim_time_warning: OnceWarning,
+    clock: Option<ClockCheck>,
 }
 
 /// Hinweis auf ignoriertes `sim_time` nur einmal pro Serverlauf.
@@ -118,6 +123,7 @@ pub fn router(options: IngestOptions, storage: Storage) -> Router {
         options,
         storage,
         sim_time_warning: OnceWarning::default(),
+        clock: options.clock_not_before.map(ClockCheck::new),
     });
     Router::new()
         .route(INGEST_PATH, post(receive))
@@ -130,6 +136,9 @@ async fn receive(
     body: Bytes,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let received_at = Utc::now();
+    if let Some(clock) = &state.clock {
+        clock.observe_and_log(received_at);
+    }
     match serde_json::from_slice::<IspindelPayload>(&body) {
         Ok(payload) => {
             let m = Measurement::new(payload, received_at, state.options.accept_sim_time);
@@ -309,6 +318,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn falsche_systemuhr_wird_trotzdem_gespeichert() {
+        // Uhr "vor dem Build": nur Warnung im Log, Messung wird angenommen
+        let (url, storage) = start_with(IngestOptions {
+            clock_not_before: Some("2100-01-01T00:00:00Z".parse().unwrap()),
+            ..IngestOptions::default()
+        })
+        .await;
+        assert_eq!(
+            post_raw(&url, ORIGINAL, None).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(storage.count().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
     async fn speicherfehler_gibt_500() {
         let (url, storage) = start_with(IngestOptions::default()).await;
         storage.close().await;
@@ -413,7 +437,11 @@ mod tests {
             (true, TimestampSource::SimTime),
             (false, TimestampSource::Received),
         ] {
-            let (url, storage) = start_with(IngestOptions { accept_sim_time }).await;
+            let (url, storage) = start_with(IngestOptions {
+                accept_sim_time,
+                ..IngestOptions::default()
+            })
+            .await;
             assert_eq!(post_raw(&url, &body, None).await.status(), StatusCode::OK);
             let all = storage
                 .between(
