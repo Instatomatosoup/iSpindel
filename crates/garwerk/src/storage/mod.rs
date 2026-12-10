@@ -23,6 +23,9 @@ use sqlx::{Row, SqlitePool};
 
 use crate::ingest::{Measurement, TimestampSource};
 
+mod batches;
+pub use batches::{Batch, BatchError, NewBatch};
+
 /// Fehler beim Zugriff auf die Datenbank.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -30,8 +33,11 @@ pub enum StorageError {
     Db(#[from] sqlx::Error),
     #[error("Datenbank-Migration: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
-    #[error("gespeicherte Messung #{id} ist unlesbar: {reason}")]
+    #[error("gespeicherter Eintrag #{id} ist unlesbar: {reason}")]
     Corrupt { id: i64, reason: String },
+    /// Eingabe verletzt eine Sud-Regel (kein Datenbankfehler)
+    #[error(transparent)]
+    Batch(#[from] BatchError),
 }
 
 /// Zugriff auf die Datenbank. Günstig zu klonen (gemeinsamer Verbindungspool).
@@ -140,9 +146,7 @@ fn measurement_from_row(row: &SqliteRow) -> Result<Measurement, StorageError> {
     let corrupt = |reason: String| StorageError::Corrupt { id, reason };
 
     let timestamp: String = row.try_get("timestamp")?;
-    let timestamp = DateTime::parse_from_rfc3339(&timestamp)
-        .map_err(|e| corrupt(format!("Zeitstempel „{timestamp}“: {e}")))?
-        .with_timezone(&Utc);
+    let timestamp = parse_timestamp(id, &timestamp)?;
     let source: String = row.try_get("timestamp_source")?;
     let source = source_from_db(&source).ok_or_else(|| corrupt(format!("Quelle „{source}“")))?;
     let raw: String = row.try_get("raw_json")?;
@@ -154,6 +158,16 @@ fn measurement_from_row(row: &SqliteRow) -> Result<Measurement, StorageError> {
         source,
         payload,
     })
+}
+
+/// Zeitstempel aus der Datenbank; `id` nur für die Fehlermeldung.
+fn parse_timestamp(id: i64, text: &str) -> Result<DateTime<Utc>, StorageError> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|e| StorageError::Corrupt {
+            id,
+            reason: format!("Zeitstempel „{text}“: {e}"),
+        })
 }
 
 /// UTC, Millisekunden, feste Breite: `2026-12-08T17:32:11.000Z`

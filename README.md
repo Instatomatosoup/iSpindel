@@ -21,6 +21,7 @@
 9. [Netzwerk im Keller](#netzwerk-im-keller)
 10. [Fachliches: Brau- und Messgrundlagen](#fachliches-brau--und-messgrundlagen)
 11. [Komponente 1: Digitale iSpindel](#komponente-1-digitale-ispindel)
+    - [Filter einstellen](#filter-einstellen)
 12. [Roadmap](#roadmap)
 13. [Entscheidungen (Decision Log)](#entscheidungen-decision-log)
 14. [Offene Fragen](#offene-fragen)
@@ -97,6 +98,8 @@ cargo server -c /pfad/zu/garwerk.toml                 # oder ausdrücklich angeb
 | `[server] accept_sim_time` | `false` | `--accept-sim-time` | `sim_time` des Simulators als Zeitstempel übernehmen |
 | `[database] path` | `garwerk.db` | `--db` | SQLite-Datei |
 | `[log] level` | `info` | (`RUST_LOG`) | `error` … `trace` oder Direktiven wie `info,sqlx=warn` |
+| `[filter] …` | am Simulator abgestimmt | – | Einstellwerte des Kalman-Filters, siehe [Filter einstellen](#filter-einstellen) |
+| `[[spindle]] id`, `gravity_unit`, `measurement_sd_plato` | – | – | nur nötig, wenn eine Spindel nicht in °P sendet oder ein eigenes Messrauschen bekommt |
 
 - **Vorrang:** Kommandozeile > Datei > Standardwert. `RUST_LOG` hat Vorrang vor `[log] level`.
 - **Welche Datei:** ohne `-c` die Datei `garwerk.toml` im aktuellen Verzeichnis, falls vorhanden; sonst Standardwerte (steht beim Start im Log). Eine mit `-c` angegebene Datei muss existieren.
@@ -117,6 +120,31 @@ Reinschauen geht mit dem `sqlite3`-Kommandozeilenwerkzeug (auf macOS vorinstalli
 ```bash
 sqlite3 sim.db "SELECT timestamp, spindle_name, gravity, temperature_c FROM measurements ORDER BY id DESC LIMIT 10"
 ```
+
+### Sude und Auswertung
+
+Ein **Sud** ist eine Spindel in einem Zeitraum. Alle Messungen der Spindel ab dem Start (bis zum Ende) gehören dazu. Gestartet, beendet und ausgewertet wird über die HTTP-API des Servers, bis zum Dashboard mit `curl`:
+
+```bash
+# Sud starten (Beginn = jetzt; optional "started_at": "2026-12-10T08:00:00Z")
+curl -X POST localhost:8080/api/batches -H 'content-type: application/json' \
+     -d '{"spindle_id": 1001, "name": "Altbier 1", "og_plato": 11.5}'
+
+# Alle Sude
+curl localhost:8080/api/batches
+
+# Auswertung: Zusammenfassung + alle Messpunkte (roh und gefiltert)
+curl localhost:8080/api/batches/1
+
+# Sud beenden (Ende = jetzt; optional '{"ended_at": "…"}')
+curl -X POST localhost:8080/api/batches/1/end
+```
+
+- `og_plato` ist die Stammwürze per Handmessung (Refraktometer, Aräometer). Ohne sie gilt die erste Messung der Spindel als Stammwürze (ungenauer).
+- Pro Spindel läuft höchstens ein Sud, Sude derselben Spindel überschneiden sich nicht.
+- Die Zusammenfassung enthält: aktuellen Extrakt (gefiltert), Abbaurate in °P/Tag mit Unsicherheit, scheinbaren Vergärungsgrad, Alkohol, geglättete Temperatur, Akku, Anzahl verworfener Ausreißer und `residual_sd_plato` (zum [Filter einstellen](#filter-einstellen)).
+- Jeder Punkt in `points` hat zwei Sichten: `gravity_plato`/`rate_plato_per_day` (vorwärts gefiltert, so wie damals live) und `gravity_smoothed_plato`/`rate_smoothed_plato_per_day` (rückwärts geglättet, **für Diagramme**). Am letzten Punkt sind beide gleich.
+- **Mit dem Simulator:** Sud starten, bevor `cargo sim` läuft, und offen lassen. Die Messzeiten liegen im Zeitraffer in der Zukunft, „jetzt beenden“ würde sie abschneiden.
 
 `cargo server` und `cargo sim` sind Aliase aus [`.cargo/config.toml`](.cargo/config.toml) für `cargo run -p garwerk` bzw. `cargo run -p spindel-sim`. Argumente hinter dem Befehl werden an das Programm durchgereicht, z. B. `cargo sim --help` oder `cargo sim -c andere.toml --time-lapse 60 --seed 7`.
 
@@ -167,9 +195,9 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 | Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟢 Einheiten, Payload, Kalibrierung fertig |
 | Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟢 fertig (Phase 0) |
 | Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | 🟢 Empfang, Zeitstempel, Speichern |
-| Verarbeitung | `garwerk::processing` | Kalibrierung, Filter, abgeleitete Werte, Gärende-Erkennung | Rust | ⚪ offen |
-| Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | 🟡 Rohmessungen gespeichert, Sude offen |
-| Web | `garwerk::web` | Live-Dashboard | _offen_ | ⚪ offen |
+| Verarbeitung | `garwerk::processing` | Kalman-Filter, Ausreißer, abgeleitete Werte, Gärende-Erkennung | Rust | 🟡 Filter und abgeleitete Werte fertig, Gärende offen |
+| Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | 🟢 Rohmessungen und Sude |
+| Web | `garwerk::web` | JSON-API für Sude und Auswertung, Live-Dashboard | axum; Dashboard _offen_ | 🟡 API fertig, Dashboard offen |
 | Report | `garwerk::report` | Abschlussreport der Gärung | _offen_ | ⚪ offen |
 | Deployment | – | Pi einrichten, Binary cross-compilen und ausrollen | _offen_ | ⚪ offen |
 
@@ -289,7 +317,8 @@ _Wird beim Lernen ergänzt._
 - **Alkohol (Näherung):** `ABV ≈ (OG − FG) × 131,25`, in SG gerechnet
 - **Gärphasen:** Anlauf (lag), stürmische Gärung, Nachgärung
 - **Gärende:** Dichte bleibt über mehrere Tage stabil. Kriterium TBD, z. B. weniger als 0,001 SG Änderung in 48–72 h.
-- **Kalibrierung:** Polynom Winkel → Dichte, bestimmt über Messreihen mit Zuckerlösungen bekannter Dichte
+- **Kalibrierung:** Polynom Winkel → Dichte, bestimmt über Messreihen mit Zuckerlösungen bekannter Dichte. Die Spindel rechnet damit selbst und sendet `gravity`; der Server übernimmt diesen Wert (siehe Decision Log)
+- **Messrauschen:** Bei starker Gärung rauscht die Spindel deutlich mehr als in Ruhe, weil CO₂-Bläschen sie bewegen. Das ist für die Filtereinstellung wichtig, siehe [Filter einstellen](#filter-einstellen)
 
 ## Komponente 1: Digitale iSpindel
 
@@ -352,6 +381,36 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 
 **Server-Konfiguration** (`garwerk/src/config.rs`, `garwerk/garwerk.example.toml`): Abschnitte `[server]`, `[database]`, `[log]`, siehe [Schnellstart](#server-konfiguration). Spindeln mit Kalibrierpolynom kommen in Phase 2 dazu, wenn der Server `gravity` aus dem Winkel neu berechnet. Farbcodes im Log nur, wenn ein Terminal angeschlossen ist (sonst landen sie als Steuerzeichen im systemd-Journal).
 
+**Sude** (`garwerk/src/storage/batches.rs`, Migration `0002_batches.sql`): Tabelle `batches` mit Spindel, Name, Beginn, Ende (leer = läuft) und optionaler Stammwürze per Handmessung. Höchstens ein laufender Sud pro Spindel (eindeutiger Teilindex), keine Überschneidungen. Die Messtabelle bleibt unverändert, die Zuordnung läuft über Spindel + Zeitraum. API: `garwerk/src/web/mod.rs`.
+
+**Verarbeitung** (`garwerk/src/processing/`): pro Abfrage aus den Rohdaten gerechnet, nichts gespeichert.
+- `gravity` aus dem Paket, mit `gravity_unit` der Spindel in °P umgerechnet (keine eigene Kalibrierung im Server).
+- **Kalman-Filter** (`kalman.rs`): Zustand [Extrakt, Änderungsrate], Modell „konstante Geschwindigkeit“, Prozessrauschen auf der Rate. Rechnet mit dem tatsächlichen Zeitabstand, Lücken und unregelmäßige Intervalle sind kein Sonderfall (nach einer Lücke ist der Filter unsicherer). Liefert geglätteten Extrakt, dessen Unsicherheit und die Abbaurate in °P/Tag.
+- **Ausreißer:** Messung weiter als `outlier_sigma` Standardabweichungen von der Vorhersage entfernt → verworfen. Nach `max_rejected_in_row` Ausreißern in Folge Neustart bei der aktuellen Messung (echte Änderung).
+- **Rückwärtsglättung (RTS)** (`kalman::filter_and_smooth`): nach dem Vorwärtslauf ein Durchlauf rückwärts; jeder vergangene Punkt nutzt auch die späteren Messungen. Ergebnis: ruhige Kurve **ohne Verzögerung**, für **alle Diagramme** (live, Zwischenberichte, Endreport), damit Zwischen- und Endbericht gleich aussehen. Am Simulator gegenüber vorwärts: Extrakt-Fehler halbiert (0,02–0,05 °P), Rate-Fehler 0,09–0,17 °P/Tag statt 0,20–0,58. Über einen Neustart hinweg wird nicht geglättet.
+- **Rechter Rand ist vorläufig:** Am letzten Punkt gibt es keine späteren Messungen, dort ist die geglättete Kurve gleich dem Live-Wert und wird mit neuen Messungen nachgebessert. Gemessen (Zwischenbericht gegen Endreport, schlechtester Fall über alle Szenarien): Rate am letzten Punkt bis 1,5 °P/Tag (im Mittel 0,27), 6 h davor bis 0,4, **12 h davor höchstens 0,08 °P/Tag**, Extrakt dort 0,02 °P. Daher: die letzten ca. 12 h im Diagramm als vorläufig kennzeichnen und die Rate mit Unsicherheit anzeigen (`rate_sd_plato_per_day`; am Simulator liegt die wahre Rate in 87–100 % der Punkte innerhalb ±2σ, also eher vorsichtig).
+- **Zwischenstand jederzeit:** Ein laufender Sud hat kein Ende; ausgewertet wird bis zur letzten Messung. Die **Vorwärts-Werte** (Zahlen „jetzt“, Stand an Tag n) ändern sich nachträglich nicht: Was man an Tag 1 abfragt, steht später genauso in der Gesamtauswertung. Ein Zwischenbericht an Tag n ist die Auswertung aller Messungen bis Tag n; seine geglättete Kurve endet beim Live-Wert. Kein Wert hängt vom Sudende oder von der Gesamtdauer ab; dass die Daten aufhören, heißt nicht, dass der Sud fertig ist. Abgesichert durch Tests in `processing/mod.rs` und `tests/filter_gegen_simulator.rs`.
+- **Temperatur:** exponentielle Glättung mit Zeitkonstante (DS18B20 ist genau, braucht keinen Kalman).
+- **Abgeleitet:** scheinbarer Vergärungsgrad und Alkohol aus Stammwürze (Handmessung oder erste Messung) und gefiltertem Extrakt; Formeln aus `garwerk-core`.
+- **Alle Einstellwerte** kommen aus `[filter]` der Server-Konfiguration, im Filtercode steht keiner.
+- **Abstimmung am Simulator:** `cargo run -p garwerk --release --example filter_abstimmung` lässt ein Raster der Einstellwerte über 6 Szenarien laufen (Altbier, Pils, schnell, langsam, doppeltes Rauschen, Lücken) und zeigt den schlechtesten Wert über alle. Ergebnis mit den Standardwerten: mittlerer Fehler 0,05 °P statt 0,18–0,23 °P roh (doppeltes Rauschen: 0,09 statt 0,37), keine Neustarts. Der Test `garwerk/tests/filter_gegen_simulator.rs` sichert das ab; `simulator_an_server.rs` prüft die ganze Kette Simulator → HTTP → Datenbank → Sud → Filter.
+
+#### Filter einstellen
+
+Die Standardwerte in `[filter]` sind am Simulator abgestimmt, dessen Rauschen **selbst geschätzt** ist. Sie sind robust gewählt (funktionieren in allen Szenarien), aber nicht auf die echte Spindel abgestimmt. Weil gefilterte Werte nicht gespeichert werden, gelten geänderte Werte sofort auch für alle alten Sude.
+
+Was die Abstimmung gezeigt hat:
+- **`measurement_sd_plato` ist der wichtigste Wert.** Er muss zum Rauschen **während der Hauptgärung** passen, nicht zum Rauschen in Ruhe. Im Simulator rauscht die Spindel in Ruhe mit ca. 0,05 °P, bei voller Gärung mit ca. 0,26 °P; am besten funktioniert 0,2.
+- **Zu klein ist viel schlimmer als zu groß.** Zu klein: die Ausreißer-Erkennung verwirft bei starker Gärung echte Messungen, der Filter verliert den Anschluss (Neustarts, Abbaurate um mehrere °P/Tag falsch). Zu groß (1,5-fach): nur etwas glatter und träger.
+- `rate_change_sd` ist unkritischer (0,5–2 sind ähnlich gut).
+
+> **TODO, sobald die echte Spindel da ist: Datenerhebung im Wasser, um die Filtereinstellungen an die genutzte Spindel anzupassen.**
+> 1. Spindel mindestens einen Tag in Wasser (oder ausgegorenes Bier) bei konstanter Temperatur, im normalen Messintervall. Daraus: Ruherauschen der Spindel (Streuung von Winkel und `gravity`), Nullpunkt (Wasser = 0 °P?), Ausreißer ohne Gärung.
+> 2. **Achtung:** Das Ruherauschen ist nur die **Untergrenze**. Nicht direkt als `measurement_sd_plato` eintragen, sonst ist der Wert zu klein (siehe oben).
+> 3. Nach dem ersten echten Sud: `residual_sd_plato` aus `GET /api/batches/{id}` ablesen (Streuung der Messwerte um die gefilterte Kurve über den ganzen Sud). **`measurement_sd_plato` ≈ `residual_sd_plato` × 1,3**, im Zweifel größer. Am Simulator passt diese Faustregel (Streuung 0,12–0,17 → beste Einstellung 0,2; bei doppeltem Rauschen 0,27 → 0,2–0,3).
+> 4. Eintragen in `[filter]` oder, bei mehreren Spindeln, als `measurement_sd_plato` in deren `[[spindle]]`. Danach prüfen: wenige verworfene Messungen, keine Neustarts (`rejected_count`, `restart_count` in der Zusammenfassung), Endwert passt zur Handmessung.
+> 5. Rauschwerte des Simulators (`spindel-sim/src/model/noise.rs`) an die echten Werte anpassen und die Abstimmung neu laufen lassen.
+
 **Uhrzeit-Prüfung** (`garwerk/src/clock.rs`, `garwerk/build.rs`): Das Build-Skript speichert den Build-Zeitpunkt im Programm. Steht die Systemuhr davor, warnt der Server beim Start und beim ersten betroffenen Paket, und meldet, sobald die Uhr wieder stimmt. Hintergrund: [Keller-Station](#keller-station).
 
 ## Roadmap
@@ -372,10 +431,27 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
   - [x] `garwerk`: Endpunkt `POST /api/ispindel` nimmt Pakete an und gibt sie im Terminal aus (Ende-zu-Ende-Test mit dem Simulator)
   - [x] `garwerk`: Speicherung der Rohmessungen in SQLite (`--db`), Migrationen beim Start
   - [x] `garwerk`: Server-Konfiguration (TOML + Kommandozeile), Uhrzeit-Prüfung gegen Build-Zeitpunkt
-- [ ] **Phase 2:** Verarbeitung: Kalibrierung, Filter, Kalman, abgeleitete Werte
-- [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen)
+- [x] **Phase 2:** Verarbeitung: Filter, Kalman, abgeleitete Werte
+  - [x] `garwerk`: Sude (Tabelle, Regeln, HTTP-API zum Starten, Beenden, Auswerten)
+  - [x] `garwerk`: Spindeln in der Server-Konfiguration (`gravity_unit`, eigenes Messrauschen)
+  - [x] `garwerk`: Kalman-Filter mit Ausreißer-Erkennung, Einstellwerte aus der Konfiguration
+  - [x] `garwerk`: Abstimmung am Simulator (Beispielprogramm + Test über 6 Szenarien)
+  - [x] `garwerk`: abgeleitete Werte (Abbaurate, scheinbarer Vergärungsgrad, Alkohol, Temperaturglättung)
+  - [x] Zwischenstand mitten in der Gärung: Vorwärts-Werte unabhängig von Sudende und Dauer (Tests)
+  - [x] Rückwärtsglättung (RTS) für alle Diagramme, Unsicherheit der Rate; am Simulator geprüft (Genauigkeit, Nachbesserung am Rand, Unsicherheit)
+- [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen, vorher entscheiden)
+  - Anforderung Diagramme: immer die **geglättete** Kurve (`*_smoothed_*`), Rohwerte höchstens als blasse Punkte; die letzten ca. 12 h als „vorläufig“ kennzeichnen (z. B. gestrichelt), Dauer einstellbar statt fest im Code; Abbaurate mit Unsicherheitsband. Ziel: Leser ohne Filter-Hintergrund (z. B. die Brauer, die die Berichte bekommen) sehen von Anfang an eine ruhige Kurve, die zum Endreport passt.
+  - [ ] **Rückblick auf vergangene Tage:** Der Nutzer wählt einen Tag des Suds (z. B. „Stand an Tag 2“, auch wenn heute Tag 5 ist) und bekommt die Zusammenfassung zu diesem Zeitpunkt: Extrakt, Abbaurate, Vergärungsgrad, Alkohol, Temperatur, so wie sie damals live zu sehen waren. Zusätzlich eine **Tagesübersicht Tag 1 bis n** (eine Zeile pro Tag), aus der man einzelne Tage oder einen Bereich „von Tag 1 bis …“ abruft.
+    - Grundlage ist schon da: Der Filter rechnet nur vorwärts, der Stand an Tag n ändert sich später nicht (Tests in `processing/mod.rs`); jeder Punkt in `points` enthält den damaligen Stand.
+    - Diagramm des Rückblicks: geglättete Auswertung aller Messungen bis zu diesem Tag (wie ein Zwischenbericht damals).
+    - Offen: Tag-Definition (Tag 1 = erste 24 h ab Sudbeginn, oder Kalendertage in Ortszeit?), Stichzeitpunkt pro Tag (Tagesende, letzte Messung des Tages?), API-Form (z. B. `GET /api/batches/{id}?until=…` und `GET /api/batches/{id}/days`), Darstellung im Dashboard (Tag-Auswahl, Bereichswahl, Tabelle neben dem Diagramm).
 - [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
+  - Anforderung Gärende: nur aus **Messungen** schließen (Extrakt über z. B. 48–72 h stabil, Rate ≈ 0), nie daraus, dass keine Daten mehr kommen. Lücken zählen nicht als „stabil“. Ist die letzte Messung zu alt, heißt der Zustand „Spindel meldet sich nicht“ (Akku, WLAN), nicht „fertig“. Keine Annahme über die Mindest- oder Gesamtdauer eines Suds.
+  - Anforderung Report: Zwischenberichte (Tag 1, Tag 2, …) müssen jederzeit möglich sein, auch rückblickend (nutzt den Rückblick aus Phase 3). Zwischen- und Endbericht nutzen dieselbe geglättete Darstellung; der Zwischenbericht kennzeichnet seinen vorläufigen rechten Rand.
 - [ ] **Phase 5:** Hardware: echte iSpindel, Pi als Access Point mit RTC-Modul, Cross-Compile und Deployment (systemd-Dienst, Konfiguration in `/etc/garwerk/`)
+  - [ ] **Sobald die Spindel da ist: Datenerhebung im Wasser, Filtereinstellungen an die genutzte Spindel anpassen** (Ablauf: [Filter einstellen](#filter-einstellen))
+  - [ ] Nach den ersten echten Suden prüfen: Hängt das Messrauschen stark von der Gäraktivität ab? Falls ja, Messrauschen im Filter abhängig von der Abbaurate machen (bisher fester Wert)
+  - [ ] SD-Karte schonen: „High Endurance“-Karte, journald im RAM bzw. begrenzt, kein Swap, regelmäßige Sicherung der Datenbank
 - [ ] **Phase 6 (Extras):** Store-and-Forward nach oben, Temperatursteuerung, mehrere Gärbehälter
 
 ## Entscheidungen (Decision Log)
@@ -402,6 +478,13 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 | 2026-12-09 | Antwort `200` erst **nach** erfolgreichem Speichern, sonst `500` | die Spindel soll nie eine Bestätigung für eine verlorene Messung bekommen |
 | 2026-12-09 | Server-Konfiguration als **TOML mit `[server]`, `[database]`, `[log]`**; Kommandozeile > Datei > Standard; ohne Datei Standardwerte; relative Pfade relativ zur Datei | `cargo server` läuft ohne Vorbereitung; auf dem Pi (systemd, Startverzeichnis `/`) landet die Datenbank trotzdem am richtigen Ort; nur Einstellungen, die der Server auch nutzt |
 | 2026-12-09 | **RTC-Modul** (DS3231, beim Pi 5 eingebaut) ist Pflicht-Hardware; Server warnt, wenn die Uhr vor dem Build-Zeitpunkt steht | ohne Internet und ohne RTC sind nach einem Stromausfall alle Empfangszeiten falsch; die Software kann das nur grob erkennen |
+| 2026-12-10 | **Keine Kalibrierung im Server**: `gravity` der Spindel wird übernommen, nur die Einheit (`gravity_unit` pro Spindel, Standard °P) wird umgerechnet | die Spindel rechnet mit ihrem Polynom schon selbst; der Winkel bleibt gespeichert, eine Neuberechnung lässt sich nachrüsten, wenn nötig. Die Einheit steht nicht im Paket und lässt sich nicht sicher erkennen (1,0 °P vs. SG 1,0) |
+| 2026-12-10 | **Sude als Spindel + Zeitraum** in eigener Tabelle; höchstens ein laufender Sud pro Spindel, keine Überschneidungen | Filter muss pro Sud neu starten (sonst wäre der Sprung von 1 °P auf 12 °P beim neuen Sud ein „Ausreißer“); Messtabelle bleibt unverändert |
+| 2026-12-10 | **Kalman-Filter** [Extrakt, Rate] mit Ausreißer-Grenze und Neustart nach mehreren Ausreißern in Folge; Temperatur nur exponentiell geglättet | liefert neben dem geglätteten Extrakt die Abbaurate (für die Gärende-Erkennung), kommt mit Lücken und unregelmäßigen Abständen zurecht |
+| 2026-12-10 | Gefilterte Werte **nicht speichern**, bei jeder Abfrage neu rechnen | Rechenzeit ist reichlich da (Sud mit 2300 Messungen: ca. 70 µs auf einem Apple M3, auf dem Pi grob geschätzt wenige Millisekunden, noch nicht gemessen); spart Schreibzugriffe auf die SD-Karte und hält die Datenbank einfach (nur Rohdaten, keine zweite Tabelle, die dazu passen muss); geänderte Einstellwerte gelten sofort für alle Sude |
+| 2026-12-10 | **Filter-Einstellwerte nur in der Konfiguration** (`[filter]`, pro Spindel überschreibbar), nie im Code; Standardwerte robust über viele Simulator-Szenarien gewählt, nicht optimal für eines | die Werte müssen mit der echten Spindel ohnehin angepasst werden (Wassermessung, erster Sud) |
+| 2026-12-10 | **Rückwärtsglättung (RTS) für alle Diagramme**, auch live und in Zwischenberichten; Zahlen „jetzt“ und Stand an Tag n bleiben vorwärts gefiltert | die Leser der Berichte (Brauer ohne Filter-Hintergrund) sollen von Anfang an eine ruhige Kurve sehen, die zum Endreport passt, statt einer zappeligen Rate. Regression auf den Kalman-Werten und kleineres `rate_change_sd` gemessen und verworfen: glätten auch, hinken aber hinterher (Höhepunkt bis ca. 14 h zu spät bzw. träge bei schnellen Gärungen). Preis: der rechte Rand (ca. 12 h) ist vorläufig |
+| 2026-12-10 | Sud- und Auswertungs-**API als JSON** unter `/api/batches` | das Dashboard (Phase 3) nutzt dieselben Endpunkte; bis dahin reicht `curl` |
 
 ## Offene Fragen
 
@@ -414,7 +497,7 @@ Kurven ansehen: `cargo run -p spindel-sim --example kurve > kurve.csv` (untergä
 - [ ] Reale Werte für die Temperatursimulation: Kühlleistung Alfa-Laval MK 403 L (Typenschild), Leistung der Heizdecke, Reglermodell/Schaltdifferenz; Raumtemperatur im Sommer/Winter (nicht kritisch, Kurve reicht vorerst)
 - [x] ~~Zeitstempel im Zeitraffer~~ → Zusatzfeld `sim_time`, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Echte Kalibrierformel der eigenen Spindel (sobald gebaut); bis dahin Beispielformel aus dem iSpindel-Portal
-- [ ] Echte Rauschwerte: Streuung des Winkels in Ruhe und bei starker Gärung (aus den ersten echten Messreihen ableiten)
+- [ ] Echte Rauschwerte: Streuung des Winkels in Ruhe und bei starker Gärung (Wassermessung + erster Sud, siehe [Filter einstellen](#filter-einstellen))
 - [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
 - [ ] PDF-Report: womit? (z. B. Typst)
 - [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
@@ -453,15 +536,21 @@ iSpindel/
     └── garwerk/                  # lib + bin: Server  →  cargo server
         ├── garwerk.example.toml  # Vorlage Server-Konfiguration
         ├── build.rs              # Build-Zeitpunkt für die Uhrzeit-Prüfung
-        ├── migrations/           # sqlx-Migrationen
+        ├── migrations/           # sqlx-Migrationen (Messungen, Sude)
+        ├── examples/
+        │   └── filter_abstimmung.rs  # Raster der Filterwerte über Simulator-Szenarien
+        ├── tests/
+        │   ├── common/szenarien.rs   # simulierte Gärungen mit wahrer Kurve
+        │   ├── filter_gegen_simulator.rs
+        │   └── simulator_an_server.rs
         └── src/
             ├── lib.rs
             ├── main.rs           # nur Einstiegspunkt
             ├── config.rs         # TOML + Kommandozeile
             ├── clock.rs          # Plausibilität der Systemuhr
             ├── ingest/           # HTTP-Endpunkt (axum)
-            ├── processing/       # Filter, Kalman, Gärende
-            ├── storage/          # SQLite (sqlx)
-            ├── web/              # Dashboard
+            ├── processing/       # Auswertung; kalman.rs: Filter mit Ausreißer-Erkennung
+            ├── storage/          # SQLite (sqlx); batches.rs: Sude
+            ├── web/              # JSON-API (Sude, Auswertung), später Dashboard
             └── report/           # PDF-Report
 ```
