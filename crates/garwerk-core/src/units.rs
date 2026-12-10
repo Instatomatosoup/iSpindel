@@ -76,6 +76,47 @@ impl fmt::Display for SpecificGravity {
     }
 }
 
+/// Einheit, in der eine Spindel `gravity` sendet.
+///
+/// Die iSpindel rechnet `gravity` mit dem Polynom aus ihrer eigenen Konfiguration;
+/// welche Einheit das ergibt, steht nicht im Paket. Automatisch erkennen geht nicht
+/// zuverlässig: ein ausgegorenes Bier hat ca. 1 °P, und 1,0 sieht aus wie SG.
+///
+/// ```
+/// use garwerk_core::units::GravityUnit;
+///
+/// assert_eq!(GravityUnit::Plato.to_plato(12.5).value(), 12.5);
+/// assert!((GravityUnit::Sg.to_plato(1.048).value() - 11.9).abs() < 0.1);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GravityUnit {
+    /// Grad Plato (Projektstandard)
+    #[default]
+    Plato,
+    /// Spezifische Dichte (z. B. 1.048)
+    Sg,
+}
+
+impl GravityUnit {
+    /// Rechnet einen gesendeten Wert in °P um.
+    pub fn to_plato(self, value: f64) -> Plato {
+        match self {
+            Self::Plato => Plato(value),
+            Self::Sg => SpecificGravity(value).to_plato(),
+        }
+    }
+}
+
+impl fmt::Display for GravityUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Plato => "°P",
+            Self::Sg => "SG",
+        })
+    }
+}
+
 /// Scheinbarer Vergärungsgrad als Anteil (0.0–1.0): `(OG − aktuell) / OG`, in °P.
 ///
 /// `None`, wenn `og` nicht positiv ist (Division durch null bzw. unsinnige Eingabe).

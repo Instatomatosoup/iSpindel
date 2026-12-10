@@ -2,6 +2,7 @@
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use anyhow::Context;
 use chrono::Utc;
@@ -10,6 +11,7 @@ use garwerk::clock::{self, ClockCheck};
 use garwerk::config::{Cli, ConfigSource, DEFAULT_CONFIG_FILE, ServerConfig};
 use garwerk::ingest::{self, INGEST_PATH, IngestOptions};
 use garwerk::storage::Storage;
+use garwerk::web;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -33,6 +35,15 @@ async fn main() -> anyhow::Result<()> {
              Vorlage: crates/garwerk/garwerk.example.toml)"
         ),
     }
+
+    let filter = config.processing.gravity;
+    tracing::info!(
+        "Filter: Messrauschen {} °P, rate_change_sd {}, Ausreißer ab {} σ; {} Spindel(n) eingetragen",
+        filter.measurement_sd_plato,
+        filter.rate_change_sd,
+        filter.outlier_sigma,
+        config.spindles.len()
+    );
 
     // Uhrzeit-Prüfung beim Start; bei jedem Empfang erneut (siehe ingest)
     let not_before = clock::build_time();
@@ -64,10 +75,11 @@ async fn main() -> anyhow::Result<()> {
         clock_not_before: Some(not_before),
     };
 
+    let app = ingest::router(options, storage.clone())
+        .merge(web::router(storage.clone(), Arc::new(config)));
     axum::serve(
         listener,
-        ingest::router(options, storage.clone())
-            .into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async {
         // Schlägt das Abfangen fehl, läuft der Server einfach weiter bis zum Kill

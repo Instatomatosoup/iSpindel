@@ -4,8 +4,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use clap::Parser;
+use garwerk::config::default_processing_params;
 use garwerk::ingest::{self, INGEST_PATH, IngestOptions, TimestampSource};
-use garwerk::storage::Storage;
+use garwerk::processing;
+use garwerk::storage::{NewBatch, Storage};
+use garwerk_core::units::GravityUnit;
 use spindel_sim::clock::SimClock;
 use spindel_sim::config::{Cli, SimConfig};
 use spindel_sim::sender::HttpSender;
@@ -45,6 +48,7 @@ async fn simulator_sendet_einen_tag_an_den_server() {
     let mut config = SimConfig::from_toml(&example, &cli).unwrap();
     let setup = config.spindles.remove(0);
     assert_eq!(setup.name, "Altbier");
+    let profile = setup.profile.clone();
 
     let clock = SimClock::start(config.time_lapse).unwrap();
     let sender = HttpSender::new(config.target_url.clone()).unwrap();
@@ -82,4 +86,32 @@ async fn simulator_sendet_einen_tag_an_den_server() {
             chrono::TimeDelta::minutes(15)
         );
     }
+
+    // Sud über den ganzen Lauf, Auswertung mit den Standard-Filterwerten
+    let batch = storage
+        .create_batch(&NewBatch {
+            spindle_id: "1001".into(),
+            name: "Altbier".into(),
+            started_at: stored[0].timestamp,
+            og_plato: Some(11.5),
+        })
+        .await
+        .unwrap();
+    let measurements = storage.batch_measurements(&batch).await.unwrap();
+    assert_eq!(measurements.len(), 97);
+    let evaluation = processing::evaluate(
+        &measurements,
+        GravityUnit::Plato,
+        batch.og_plato,
+        &default_processing_params(),
+    );
+    let summary = evaluation.summary.unwrap();
+    assert_eq!(summary.restart_count, 0);
+    // Nach einem Tag (12 h Anlauf): gefilterter Extrakt nah an der wahren Kurve
+    let truth = profile.gravity_at(Duration::from_secs(86_400)).value();
+    assert!(
+        (summary.gravity_plato - truth).abs() < 0.3,
+        "gefiltert {} vs. wahr {truth}",
+        summary.gravity_plato
+    );
 }

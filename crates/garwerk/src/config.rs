@@ -9,15 +9,22 @@
 //! Relative Pfade auf der Kommandozeile gelten wie üblich relativ zum
 //! Startverzeichnis.
 //!
-//! Vorlage: `crates/garwerk/garwerk.example.toml`. Spindeln mit Kalibrierung kommen
-//! in Phase 2 dazu, wenn der Server sie auch verwendet.
+//! Vorlage: `crates/garwerk/garwerk.example.toml`.
+//!
+//! **Filter-Einstellwerte** stehen nur hier (Standardwerte) und in der Datei, nie im
+//! Filtercode: sie werden mit der echten Spindel noch angepasst (README: Wassermessung).
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use garwerk_core::payload::DeviceId;
+use garwerk_core::units::GravityUnit;
 use serde::Deserialize;
+
+use crate::processing::ProcessingParams;
+use crate::processing::kalman::{FilterParams, FilterParamsError};
 
 /// Wird ohne `-c` gelesen, falls vorhanden.
 pub const DEFAULT_CONFIG_FILE: &str = "garwerk.toml";
@@ -58,8 +65,19 @@ pub enum ConfigSource {
     Defaults,
 }
 
+/// Einstellungen einer Spindel (`[[spindle]]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpindleConfig {
+    /// ID wie im Paket (Zahl oder bei GravityMon Hex-Text), als Text
+    pub id: String,
+    /// Einheit von `gravity` im Paket
+    pub gravity_unit: GravityUnit,
+    /// Messrauschen dieser Spindel; `None` = Wert aus `[filter]`
+    pub measurement_sd_plato: Option<f64>,
+}
+
 /// Fertige, geprüfte Server-Konfiguration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
     pub accept_sim_time: bool,
@@ -67,7 +85,36 @@ pub struct ServerConfig {
     /// Filter für das Logging: eine Stufe (`info`) oder Direktiven
     /// (`info,sqlx=warn`). `RUST_LOG` hat Vorrang.
     pub log_level: String,
+    /// Filter-Einstellwerte für alle Spindeln (`[filter]`)
+    pub processing: ProcessingParams,
+    /// Konfigurierte Spindeln; nicht aufgeführte senden in °P und nutzen `[filter]`
+    pub spindles: Vec<SpindleConfig>,
     pub source: ConfigSource,
+}
+
+impl ServerConfig {
+    pub fn spindle(&self, id: &str) -> Option<&SpindleConfig> {
+        self.spindles.iter().find(|s| s.id == id)
+    }
+
+    /// Einheit, in der die Spindel `gravity` sendet (Standard: °P).
+    pub fn gravity_unit(&self, spindle_id: &str) -> GravityUnit {
+        self.spindle(spindle_id)
+            .map(|s| s.gravity_unit)
+            .unwrap_or_default()
+    }
+
+    /// Einstellwerte für die Spindel: `[filter]`, ggf. mit ihrem eigenen Messrauschen.
+    pub fn processing_for(&self, spindle_id: &str) -> ProcessingParams {
+        let mut params = self.processing;
+        if let Some(sd) = self
+            .spindle(spindle_id)
+            .and_then(|s| s.measurement_sd_plato)
+        {
+            params.gravity.measurement_sd_plato = sd;
+        }
+        params
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -94,6 +141,17 @@ pub enum ConfigError {
     InvalidLogLevel(String),
     #[error("[database] path darf nicht leer sein")]
     EmptyDbPath,
+    #[error("[filter]: {0}")]
+    Filter(FilterParamsError),
+    #[error("[filter] temperature_smoothing_minutes muss ≥ 0 sein, war {0}")]
+    InvalidTemperatureSmoothing(f64),
+    #[error("[[spindle]] id {0} ist doppelt eingetragen")]
+    DuplicateSpindle(String),
+    #[error("[[spindle]] id {id}: {error}")]
+    SpindleFilter {
+        id: String,
+        error: FilterParamsError,
+    },
 }
 
 // ---- Dateiformat ----
@@ -104,6 +162,9 @@ struct ConfigFile {
     server: ServerSection,
     database: DatabaseSection,
     log: LogSection,
+    filter: FilterSection,
+    #[serde(rename = "spindle")]
+    spindles: Vec<SpindleSection>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +209,74 @@ impl Default for LogSection {
             level: "info".into(),
         }
     }
+}
+
+/// `[filter]`. Die Standardwerte sind am Simulator abgestimmt
+/// (`cargo run -p garwerk --example filter_abstimmung`) und gelten, bis die echte
+/// Spindel vermessen ist (README: Wassermessung).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FilterSection {
+    measurement_sd_plato: f64,
+    rate_change_sd: f64,
+    outlier_sigma: f64,
+    max_rejected_in_row: u32,
+    initial_rate_sd: f64,
+    temperature_smoothing_minutes: f64,
+}
+
+impl Default for FilterSection {
+    fn default() -> Self {
+        Self {
+            // Abgestimmt am Simulator (Raster über 6 Szenarien, 2026-12-10): robust auch
+            // bei doppeltem Rauschen; kleinere Werte verwerfen bei starker Gärung echte
+            // Messungen als Ausreißer
+            measurement_sd_plato: 0.2,
+            rate_change_sd: 1.0,
+            outlier_sigma: 4.0,
+            max_rejected_in_row: 4,
+            initial_rate_sd: 5.0,
+            temperature_smoothing_minutes: 30.0,
+        }
+    }
+}
+
+impl FilterSection {
+    fn to_params(&self) -> Result<ProcessingParams, ConfigError> {
+        let gravity = FilterParams {
+            measurement_sd_plato: self.measurement_sd_plato,
+            rate_change_sd: self.rate_change_sd,
+            outlier_sigma: self.outlier_sigma,
+            max_rejected_in_row: self.max_rejected_in_row,
+            initial_rate_sd: self.initial_rate_sd,
+        };
+        gravity.validate().map_err(ConfigError::Filter)?;
+        let minutes = self.temperature_smoothing_minutes;
+        if !(minutes.is_finite() && minutes >= 0.0) {
+            return Err(ConfigError::InvalidTemperatureSmoothing(minutes));
+        }
+        Ok(ProcessingParams {
+            gravity,
+            temperature_smoothing_minutes: minutes,
+        })
+    }
+}
+
+/// `[[spindle]]`
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpindleSection {
+    id: DeviceId,
+    #[serde(default)]
+    gravity_unit: GravityUnit,
+    measurement_sd_plato: Option<f64>,
+}
+
+/// Standardwerte von `[filter]`, z. B. für Tests und Auswertungen außerhalb des Servers.
+pub fn default_processing_params() -> ProcessingParams {
+    FilterSection::default()
+        .to_params()
+        .expect("Standardwerte von [filter] sind gültig")
 }
 
 impl ServerConfig {
@@ -197,11 +326,36 @@ impl ServerConfig {
 
     fn resolve(file: ConfigFile, source: ConfigSource, cli: &Cli) -> Result<Self, ConfigError> {
         validate_log_level(&file.log.level)?;
+        let processing = file.filter.to_params()?;
+        let mut spindles: Vec<SpindleConfig> = Vec::new();
+        for section in file.spindles {
+            let id = section.id.to_string();
+            if spindles.iter().any(|s| s.id == id) {
+                return Err(ConfigError::DuplicateSpindle(id));
+            }
+            if let Some(sd) = section.measurement_sd_plato {
+                let mut check = processing.gravity;
+                check.measurement_sd_plato = sd;
+                check
+                    .validate()
+                    .map_err(|error| ConfigError::SpindleFilter {
+                        id: id.clone(),
+                        error,
+                    })?;
+            }
+            spindles.push(SpindleConfig {
+                id,
+                gravity_unit: section.gravity_unit,
+                measurement_sd_plato: section.measurement_sd_plato,
+            });
+        }
         Ok(Self {
             listen: cli.listen.unwrap_or(file.server.listen),
             accept_sim_time: cli.accept_sim_time || file.server.accept_sim_time,
             db_path: cli.db.clone().unwrap_or(file.database.path),
             log_level: file.log.level,
+            processing,
+            spindles,
             source,
         })
     }
@@ -254,6 +408,55 @@ mod tests {
         assert_eq!(c.accept_sim_time, d.accept_sim_time);
         assert_eq!(c.db_path, d.db_path);
         assert_eq!(c.log_level, d.log_level);
+        assert_eq!(c.processing, d.processing);
+    }
+
+    #[test]
+    fn filter_und_spindeln() {
+        let text = r#"
+            [filter]
+            measurement_sd_plato = 0.2
+            rate_change_sd = 0.5
+
+            [[spindle]]
+            id = 1001
+            measurement_sd_plato = 0.05
+
+            [[spindle]]
+            id = "2E6753"
+            gravity_unit = "sg"
+        "#;
+        let c = from(text, "g.toml", &[]).unwrap();
+        // eigene Spindel-Messrauschen hat Vorrang
+        assert_eq!(c.processing_for("1001").gravity.measurement_sd_plato, 0.05);
+        assert_eq!(c.processing_for("1001").gravity.rate_change_sd, 0.5);
+        assert_eq!(c.processing_for("2E6753").gravity.measurement_sd_plato, 0.2);
+        assert_eq!(c.gravity_unit("2E6753"), GravityUnit::Sg);
+        // nicht eingetragene Spindel: °P und [filter]
+        assert_eq!(c.gravity_unit("999"), GravityUnit::Plato);
+        assert_eq!(c.processing_for("999").gravity.measurement_sd_plato, 0.2);
+        // nicht angegebene Werte bleiben Standard
+        assert_eq!(
+            c.processing.gravity.outlier_sigma,
+            default_processing_params().gravity.outlier_sigma
+        );
+    }
+
+    #[test]
+    fn ungueltige_filter_und_spindeln() {
+        let cases = [
+            "[filter]\nmeasurement_sd_plato = 0",
+            "[filter]\nrate_change_sd = -1",
+            "[filter]\nmax_rejected_in_row = 0",
+            "[filter]\ntemperature_smoothing_minutes = -5",
+            "[[spindle]]\nid = 1\n[[spindle]]\nid = \"1\"",
+            "[[spindle]]\nid = 1\nmeasurement_sd_plato = 0",
+            "[[spindle]]\nid = 1\ngravity_unit = \"brix\"",
+            "[[spindle]]\nid = 1\nkalibrierung = 2",
+        ];
+        for text in cases {
+            assert!(from(text, "g.toml", &[]).is_err(), "{text}");
+        }
     }
 
     #[test]

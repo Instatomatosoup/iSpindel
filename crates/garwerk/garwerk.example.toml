@@ -29,3 +29,42 @@ path = "garwerk.db"
 # error | warn | info | debug | trace | off, oder Direktiven wie "info,sqlx=warn".
 # Die Umgebungsvariable RUST_LOG hat Vorrang.
 level = "info"
+
+[filter]
+# Einstellwerte des Kalman-Filters für den Extrakt. Die Standardwerte (= die Werte
+# hier) sind am Simulator abgestimmt, mit geschätztem Rauschen. Mit der echten
+# Spindel nachstellen: README, Abschnitt "Filter einstellen".
+# Gefiltert wird bei jeder Abfrage neu, geänderte Werte gelten auch für alte Sude.
+
+# Messrauschen der Spindel in °P (Standardabweichung). Wichtigster Wert.
+# Richtwert: "residual_sd_plato" eines ganzen Suds (GET /api/batches/{id}) × ca. 1,3.
+# Lieber etwas zu groß als zu klein: zu klein verwirft bei starker Gärung echte
+# Messungen als Ausreißer.
+measurement_sd_plato = 0.2
+
+# Wie schnell sich die Abbaurate ändern kann (°P/Tag pro Wurzel-Tag).
+# Kleiner = glatter, aber träger bei sehr schnellen Gärungen.
+rate_change_sd = 1.0
+
+# Messungen, die mehr als so viele Standardabweichungen von der Vorhersage
+# abweichen, gelten als Ausreißer (CO2-Blase, Stoß gegen den Tank).
+outlier_sigma = 4.0
+
+# Nach so vielen Ausreißern in Folge startet der Filter bei der aktuellen Messung
+# neu (dann hat sich wirklich etwas geändert).
+max_rejected_in_row = 4
+
+# Unsicherheit der Abbaurate beim Start in °P/Tag. Unkritisch, groß lassen.
+initial_rate_sd = 5.0
+
+# Glättung der Temperatur: Zeitkonstante in Minuten, 0 = aus.
+temperature_smoothing_minutes = 30.0
+
+# Spindeln: nur nötig, wenn eine Spindel nicht in °P sendet oder ein eigenes
+# Messrauschen bekommen soll. Nicht eingetragene Spindeln: °P und Werte aus [filter].
+# Mehrere Spindeln: den Block wiederholen.
+#
+# [[spindle]]
+# id = 1234567                  # wie "ID" im Paket; GravityMon: Text, z. B. "2E6753"
+# gravity_unit = "plato"        # "plato" oder "sg": was das Polynom in der Spindel liefert
+# measurement_sd_plato = 0.2    # optional, überschreibt [filter] für diese Spindel
