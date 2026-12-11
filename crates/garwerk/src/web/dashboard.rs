@@ -186,7 +186,7 @@ async fn overview(State(state): State<Arc<WebState>>) -> Result<Html<String>, Pa
                     strong { (l.batch.name) }
                     div.small {
                         "Spindel " (l.spindle_name)
-                        @if let Some(d) = v.days() { " · Gärtag " (de(d, 1)) }
+                        @if let Some(n) = v.current_day() { " · Gärtag " (n) }
                     }
                     @if let Some(s) = v.summary() {
                         div.figures {
@@ -1017,6 +1017,9 @@ mod tests {
         assert!(page.contains(r#"href="/sud/1/tag/1""#) && page.contains(r#"href="/sud/1/tag/2""#));
         assert!(page.contains("läuft"));
         assert!(page.contains(r#"<div class="value">3</div>"#), "Gärtag 3");
+        // Übersicht zählt genauso (Kalendertage, keine Kommazahl)
+        let (_, page) = text(format!("{base}/")).await;
+        assert!(page.contains("Gärtag 3<"), "{page}");
 
         let (status, page) = text(format!("{base}/sud/1/tag/1")).await;
         assert_eq!(status, StatusCode::OK);

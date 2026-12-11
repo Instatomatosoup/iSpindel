@@ -531,6 +531,7 @@ Was die Abstimmung gezeigt hat:
 ## Offene Fragen
 
 - [ ] Welcher Einplatinenrechner? Raspberry Pi (Zero 2 W / 4 / 5) oder Orange Pi (Stromverbrauch, Preis, RTC eingebaut?)
+  - Stand 2026-12-11, noch nicht entschieden (Hardware erst nach Zusage der Brauer): Empfehlung **Pi Zero 2 W + RTC-Modul (DS3231)**. Rechenleistung reicht voraussichtlich (PDF am M3 13–25 ms, auf dem Zero 2 W geschätzt unter 1 s; ca. 30 MB RAM von 512 MB), muss auf dem Gerät gemessen werden. Bauen nur per Cross-Compile auf dem Mac (Typst auf dem Zero 2 W zu bauen ist mit 512 MB RAM nicht realistisch). Preis: Zero 2 W ist von den Preiserhöhungen 2026 (Speicherknappheit) ausgenommen; Pi 4/5 mit 2 GB kosten seit Oktober 2026 67,50 bzw. 77,50 US-Dollar. Der Pi 5 hätte die Uhr eingebaut (braucht nur den Pufferakku), ist aber deutlich teurer. Ohne Internet gibt es keine Zeit aus dem Netz, eine Uhr mit Pufferbatterie ist daher Pflicht.
 - [x] ~~Welche Rust-Module für welche Aufgaben?~~ → siehe [Decision Log](#entscheidungen-decision-log)
 - [x] ~~Monorepo oder getrennte Projekte?~~ → Cargo-Workspace
 - [x] ~~Wie kommen die Daten aus dem Keller?~~ → nur lokal, eigenes WLAN des Pi, siehe [Netzwerk im Keller](#netzwerk-im-keller)
