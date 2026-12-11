@@ -140,6 +140,58 @@ impl Storage {
     }
 }
 
+/// Eine Spindel, die schon gesendet hat (für die Auswahl beim Sud anlegen).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpindleSeen {
+    pub spindle_id: String,
+    /// Name aus der letzten Messung
+    pub name: String,
+    pub last_seen: DateTime<Utc>,
+    pub battery_v: f64,
+}
+
+impl Storage {
+    /// Alle Spindeln, die je gesendet haben, zuletzt gehörte zuerst.
+    pub async fn spindles(&self) -> Result<Vec<SpindleSeen>, StorageError> {
+        // SQLite: Bei genau einem MAX() stammen die übrigen Spalten aus der Zeile
+        // mit dem Maximum, also Name und Akku der letzten Messung
+        let rows = sqlx::query(
+            "SELECT spindle_id, spindle_name, MAX(timestamp) AS last_seen, battery_v
+             FROM measurements GROUP BY spindle_id ORDER BY last_seen DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let last_seen: String = row.try_get("last_seen")?;
+                Ok(SpindleSeen {
+                    spindle_id: row.try_get("spindle_id")?,
+                    name: row.try_get("spindle_name")?,
+                    last_seen: parse_timestamp(0, &last_seen)?,
+                    battery_v: row.try_get("battery_v")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Letzte Messung einer Spindel bis `until` (z. B. für ihr Sendeintervall).
+    pub async fn last_measurement(
+        &self,
+        spindle_id: &str,
+        until: DateTime<Utc>,
+    ) -> Result<Option<Measurement>, StorageError> {
+        let row = sqlx::query(
+            "SELECT id, timestamp, timestamp_source, raw_json FROM measurements
+             WHERE spindle_id = ? AND timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 1",
+        )
+        .bind(spindle_id)
+        .bind(format_timestamp(until))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(measurement_from_row).transpose()
+    }
+}
+
 /// Liest eine Messung zurück: Zeitstempel aus der Tabelle, Paket aus dem Original-JSON.
 fn measurement_from_row(row: &SqliteRow) -> Result<Measurement, StorageError> {
     let id: i64 = row.try_get("id")?;
@@ -343,6 +395,34 @@ mod tests {
         assert_eq!(
             format_timestamp(at("2026-12-08T17:32:11.123456Z")),
             "2026-12-08T17:32:11.123Z"
+        );
+    }
+
+    #[tokio::test]
+    async fn gesehene_spindeln_und_letzte_messung() {
+        let s = Storage::open_in_memory().await.unwrap();
+        assert!(s.spindles().await.unwrap().is_empty());
+        store(&s, 1, 11.0, "2026-12-08T10:00:00Z").await;
+        store(&s, 2, 9.0, "2026-12-08T11:00:00Z").await;
+        store(&s, 1, 10.5, "2026-12-08T12:00:00Z").await;
+        let seen = s.spindles().await.unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].spindle_id, "1");
+        assert_eq!(seen[0].name, "Spindel1");
+        assert_eq!(seen[0].last_seen, at("2026-12-08T12:00:00Z"));
+        assert_eq!(seen[1].spindle_id, "2");
+
+        let last = s
+            .last_measurement("1", at("2026-12-08T11:30:00Z"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(last.payload.gravity, 11.0);
+        assert!(
+            s.last_measurement("3", at("2026-12-09T00:00:00Z"))
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

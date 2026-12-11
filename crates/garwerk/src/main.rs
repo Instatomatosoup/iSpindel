@@ -61,9 +61,15 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("kann nicht auf {} lauschen (Port belegt?)", config.listen))?;
+    let addr = listener.local_addr()?;
+    tracing::info!("Empfange iSpindel-Daten: POST http://{addr}{INGEST_PATH} (Beenden mit Ctrl-C)");
     tracing::info!(
-        "Empfange iSpindel-Daten: POST http://{}{INGEST_PATH} (Beenden mit Ctrl-C)",
-        listener.local_addr()?
+        "Dashboard: http://{addr}/{}",
+        if addr.ip().is_unspecified() {
+            " (0.0.0.0 = auf allen Adressen dieses Rechners, im Browser z. B. localhost oder die IP)"
+        } else {
+            ""
+        }
     );
     if config.accept_sim_time {
         tracing::info!("Zeitstempel: sim_time aus dem Paket, falls vorhanden (Simulator-Modus)");

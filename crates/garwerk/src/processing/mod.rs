@@ -152,8 +152,15 @@ pub fn evaluate(
             }
         })
         .collect();
-    let summary = summarize(&points, og_plato);
-    Evaluation { summary, points }
+    Evaluation::from_points(points, og_plato)
+}
+
+impl Evaluation {
+    /// Zusammenfassung zu fertigen Punkten (auch für Tests der Anzeige).
+    pub fn from_points(points: Vec<Point>, og_plato: Option<f64>) -> Self {
+        let summary = summarize(&points, og_plato);
+        Self { summary, points }
+    }
 }
 
 fn summarize(points: &[Point], og_manual: Option<f64>) -> Option<Summary> {

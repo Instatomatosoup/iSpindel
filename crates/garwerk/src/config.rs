@@ -76,6 +76,16 @@ pub struct SpindleConfig {
     pub measurement_sd_plato: Option<f64>,
 }
 
+/// Anzeige im Dashboard und im Bericht (`[dashboard]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DashboardConfig {
+    /// So viele Stunden am rechten Rand der Kurve gelten als vorläufig
+    /// (gestrichelt); 0 = nie gestrichelt
+    pub provisional_hours: f64,
+    /// Alle so viele Sekunden lädt die Seite neue Werte; 0 = nie
+    pub refresh_seconds: u32,
+}
+
 /// Fertige, geprüfte Server-Konfiguration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerConfig {
@@ -89,6 +99,7 @@ pub struct ServerConfig {
     pub processing: ProcessingParams,
     /// Konfigurierte Spindeln; nicht aufgeführte senden in °P und nutzen `[filter]`
     pub spindles: Vec<SpindleConfig>,
+    pub dashboard: DashboardConfig,
     pub source: ConfigSource,
 }
 
@@ -145,6 +156,8 @@ pub enum ConfigError {
     Filter(FilterParamsError),
     #[error("[filter] temperature_smoothing_minutes muss ≥ 0 sein, war {0}")]
     InvalidTemperatureSmoothing(f64),
+    #[error("[dashboard] provisional_hours muss ≥ 0 sein, war {0}")]
+    InvalidProvisionalHours(f64),
     #[error("[[spindle]] id {0} ist doppelt eingetragen")]
     DuplicateSpindle(String),
     #[error("[[spindle]] id {id}: {error}")]
@@ -163,6 +176,7 @@ struct ConfigFile {
     database: DatabaseSection,
     log: LogSection,
     filter: FilterSection,
+    dashboard: DashboardSection,
     #[serde(rename = "spindle")]
     spindles: Vec<SpindleSection>,
 }
@@ -262,6 +276,24 @@ impl FilterSection {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DashboardSection {
+    provisional_hours: f64,
+    refresh_seconds: u32,
+}
+
+impl Default for DashboardSection {
+    fn default() -> Self {
+        Self {
+            // Am Simulator gemessen: 12 h vor dem rechten Rand ändert sich die
+            // geglättete Rate höchstens noch um 0,08 °P/Tag (README, Verarbeitung)
+            provisional_hours: 12.0,
+            refresh_seconds: 60,
+        }
+    }
+}
+
 /// `[[spindle]]`
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -326,6 +358,10 @@ impl ServerConfig {
 
     fn resolve(file: ConfigFile, source: ConfigSource, cli: &Cli) -> Result<Self, ConfigError> {
         validate_log_level(&file.log.level)?;
+        let hours = file.dashboard.provisional_hours;
+        if !(hours.is_finite() && hours >= 0.0) {
+            return Err(ConfigError::InvalidProvisionalHours(hours));
+        }
         let processing = file.filter.to_params()?;
         let mut spindles: Vec<SpindleConfig> = Vec::new();
         for section in file.spindles {
@@ -356,6 +392,10 @@ impl ServerConfig {
             log_level: file.log.level,
             processing,
             spindles,
+            dashboard: DashboardConfig {
+                provisional_hours: hours,
+                refresh_seconds: file.dashboard.refresh_seconds,
+            },
             source,
         })
     }
@@ -409,6 +449,23 @@ mod tests {
         assert_eq!(c.db_path, d.db_path);
         assert_eq!(c.log_level, d.log_level);
         assert_eq!(c.processing, d.processing);
+        assert_eq!(c.dashboard, d.dashboard);
+    }
+
+    #[test]
+    fn dashboard_einstellungen() {
+        let c = from(
+            "[dashboard]\nprovisional_hours = 6\nrefresh_seconds = 0",
+            "g.toml",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(c.dashboard.provisional_hours, 6.0);
+        assert_eq!(c.dashboard.refresh_seconds, 0);
+        assert!(matches!(
+            from("[dashboard]\nprovisional_hours = -1", "g.toml", &[]),
+            Err(ConfigError::InvalidProvisionalHours(_))
+        ));
     }
 
     #[test]

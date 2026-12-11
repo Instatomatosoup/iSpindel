@@ -20,12 +20,18 @@ anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+maud.workspace = true
+typst.workspace = true
+typst-pdf.workspace = true
+typst-layout.workspace = true
+typst-as-lib.workspace = true
+typst-assets.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-# HTTP-Client für Endpunkt-Tests
-reqwest.workspace = true
+# HTTP-Client für Endpunkt-Tests (form: Formulare des Dashboards absenden)
+reqwest = { workspace = true, features = ["form"] }
 # Ende-zu-Ende: echter Simulator-Versand gegen den Server
 spindel-sim.workspace = true
