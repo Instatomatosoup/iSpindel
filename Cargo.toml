@@ -37,6 +37,15 @@ humantime = "2.4"
 rand = "0.10"
 rand_distr = "0.6"
 
+# Dashboard: HTML in Rust, ohne Vorlagendateien und ohne Frontend-Build-Kette
+maud = "0.27"
+# PDF-Bericht: Typst als Bibliothek, Schriften im Programm (der Pi hat kein Internet)
+typst = "0.15"
+typst-pdf = "0.15"
+typst-layout = "0.15"
+typst-as-lib = { version = "0.18", default-features = false }
+typst-assets = { version = "0.15", features = ["fonts"] }
+
 # Fehler & Logging
 thiserror = "2.0"
 anyhow = "1.0"

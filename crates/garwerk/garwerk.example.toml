@@ -60,6 +60,16 @@ initial_rate_sd = 5.0
 # Glättung der Temperatur: Zeitkonstante in Minuten, 0 = aus.
 temperature_smoothing_minutes = 30.0
 
+[dashboard]
+# Die Kurven im Dashboard und im Bericht sind geglättet. Am rechten Rand fehlen
+# noch spätere Messungen, dort wird die Kurve mit neuen Messungen nachgebessert.
+# So viele Stunden werden gestrichelt als "vorläufig" gezeigt (0 = nie).
+provisional_hours = 12.0
+
+# Alle so viele Sekunden holt die geöffnete Seite neue Werte (0 = nie).
+# Die Spindel misst ohnehin nur alle paar Minuten.
+refresh_seconds = 60
+
 # Spindeln: nur nötig, wenn eine Spindel nicht in °P sendet oder ein eigenes
 # Messrauschen bekommen soll. Nicht eingetragene Spindeln: °P und Werte aus [filter].
 # Mehrere Spindeln: den Block wiederholen.

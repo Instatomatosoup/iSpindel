@@ -1,0 +1,91 @@
+/* Gärwerk: bewusst schlicht. Fürs Handy gebaut, am Desktop einfach breiter. */
+:root {
+  --green: #1a7f37;
+  --green-dark: #116329;
+  --text: #1f2328;
+  --muted: #636c76;
+  --line: #d8dee4;
+  --tile: #f4f5f6;
+  --warn-bg: #fff4e5;
+  --warn-line: #f0b45c;
+  --danger: #b42318;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--text);
+  -webkit-text-size-adjust: 100%;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; }
+header { background: var(--green); padding: 0.7rem 1rem; }
+header a { color: #fff; font-weight: 700; font-size: 1.15rem; text-decoration: none; }
+main { max-width: 960px; margin: 0 auto; padding: 1rem 1rem 3rem; }
+
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0.4rem 0 0.2rem; overflow-wrap: anywhere; }
+h2 { font-size: 1.15rem; margin: 1.6rem 0 0.5rem; }
+a { color: var(--green-dark); }
+.sub { color: var(--muted); margin: 0 0 1rem; }
+.small { color: var(--muted); font-size: 0.85rem; }
+.back { display: inline-block; margin-bottom: 0.3rem; text-decoration: none; }
+
+.notice {
+  background: var(--warn-bg); border: 1px solid var(--warn-line);
+  border-radius: 8px; padding: 0.7rem 0.9rem; margin: 0.8rem 0;
+}
+.error { background: #fdecea; border-color: #f1a7a0; }
+
+/* Kennzahlen: 2 Spalten am Handy, 4 am Desktop */
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.6rem; }
+@media (min-width: 720px) { .tiles { grid-template-columns: repeat(4, 1fr); } }
+.tile { background: var(--tile); border-radius: 8px; padding: 0.55rem 0.75rem; }
+.tile .label { color: var(--muted); font-size: 0.8rem; }
+.tile .value { font-size: 1.45rem; font-weight: 700; white-space: nowrap; }
+.tile .unit { font-size: 0.85rem; font-weight: 400; margin-left: 0.15rem; }
+.tile .note { color: var(--muted); font-size: 0.75rem; }
+
+/* Diagramme: untereinander am Handy, zwei nebeneinander am Desktop */
+.charts { display: grid; grid-template-columns: 1fr; gap: 0.5rem 1.5rem; }
+@media (min-width: 900px) { .charts { grid-template-columns: 1fr 1fr; } }
+.charts h2 { margin: 1rem 0 0.2rem; }
+.charts svg { width: 100%; height: auto; display: block; }
+
+/* Knöpfe: groß genug für den Daumen */
+.button, button {
+  display: inline-block; font: inherit; font-weight: 600; text-decoration: none;
+  border: 2px solid var(--green); border-radius: 10px; padding: 0.75rem 1.2rem;
+  background: #fff; color: var(--green-dark); cursor: pointer; text-align: center;
+}
+.button.primary, button.primary { background: var(--green); color: #fff; }
+.button.wide, button.wide { display: block; width: 100%; margin: 1rem 0; }
+@media (min-width: 720px) { .button.wide, button.wide { display: inline-block; width: auto; } }
+button.danger { border-color: var(--danger); color: var(--danger); }
+
+/* Listen: Sude, Spindeln */
+.cards { display: grid; gap: 0.7rem; }
+.card {
+  display: block; border: 1px solid var(--line); border-radius: 10px;
+  padding: 0.8rem 1rem; color: inherit; text-decoration: none;
+}
+a.card:hover { border-color: var(--green); }
+.card strong { font-size: 1.15rem; }
+.card .figures { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; margin-top: 0.3rem; }
+.card .figures b { font-size: 1.1rem; }
+
+/* Formular */
+form.stack { display: grid; gap: 1.1rem; max-width: 520px; }
+label { font-weight: 600; display: block; margin-bottom: 0.25rem; }
+input, select {
+  font: inherit; width: 100%; padding: 0.65rem 0.7rem;
+  border: 1px solid #b6bec7; border-radius: 8px; background: #fff;
+}
+.help { color: var(--muted); font-size: 0.85rem; margin-top: 0.25rem; }
+.end { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+
+/* Tagesübersicht */
+table.days { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+table.days th { text-align: left; color: var(--muted); font-weight: 600; font-size: 0.8rem; padding: 0.3rem 0.4rem; }
+table.days td { border-top: 1px solid var(--line); padding: 0.45rem 0.4rem; vertical-align: top; white-space: nowrap; }
+table.days td a { font-weight: 700; }
+.days-nav { display: flex; gap: 0.6rem; flex-wrap: wrap; margin: 0.5rem 0 1rem; }
+.days-nav .button { padding: 0.5rem 0.9rem; }

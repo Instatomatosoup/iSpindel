@@ -46,7 +46,7 @@ Die **iSpindel** ist ein schwimmender digitaler Aräometer (Bierspindel) auf ESP
 - [ ] Rohdaten filtern (Ausreißer, Rauschen) und abgeleitete Werte berechnen
 - [ ] Live-Dashboard mit Diagrammen (Dichte, Temperatur, Gärgeschwindigkeit, Akku)
 - [ ] Mehrere Sude / Spindeln parallel verwalten
-- [ ] Gärende automatisch erkennen und benachrichtigen
+- [x] Abfüllen eintragen; sachlicher Hinweis im Bericht, wenn der Extrakt vorher wirklich stabil war (keine Benachrichtigungen, keine automatische Entscheidung)
 - [ ] Abschlussreport als PDF
 
 ## Schnellstart
@@ -64,6 +64,10 @@ cargo server --accept-sim-time --db sim.db
 cp crates/spindel-sim/sim.example.toml sim.toml
 cargo sim
 ```
+
+**Dashboard:** Im Browser [http://localhost:8080](http://localhost:8080) öffnen (auf dem Pi später die feste Adresse aus dem QR-Code). Dort Sude anlegen und das Abfüllen eintragen, Kennzahlen und Diagramme ansehen, Gärbericht als PDF herunterladen. Die Seite holt sich jede Minute neue Werte.
+
+**Am eigenen Handy testen:** Mac und Handy im selben WLAN. Der Server lauscht standardmäßig auf allen Adressen (`0.0.0.0:8080`). IP-Adresse des Macs herausfinden mit `ipconfig getifaddr en0`, dann auf dem Handy `http://<IP>:8080` öffnen. Klappt das nicht, sperrt das WLAN Geräte gegeneinander (Gäste-, Uni- oder Firmennetze). Dann den Mac mit dem persönlichen Hotspot des iPhones verbinden und die Adresse nehmen, die der Mac dort bekommt. Das ähnelt sogar dem späteren Keller: ein kleines Netz ohne Router dazwischen. Mit dem Simulator liegen die Messzeiten im Zeitraffer in der Zukunft, „zuletzt gesehen“ zeigt dann „gerade eben“.
 
 ### Simulationszeit senden und empfangen
 
@@ -123,7 +127,7 @@ sqlite3 sim.db "SELECT timestamp, spindle_name, gravity, temperature_c FROM meas
 
 ### Sude und Auswertung
 
-Ein **Sud** ist eine Spindel in einem Zeitraum. Alle Messungen der Spindel ab dem Start (bis zum Ende) gehören dazu. Gestartet, beendet und ausgewertet wird über die HTTP-API des Servers, bis zum Dashboard mit `curl`:
+Ein **Sud** ist eine Spindel in einem Zeitraum. Alle Messungen der Spindel ab dem Start (bis zum Ende) gehören dazu. Normal geht alles über das Dashboard („Neuen Sud anlegen“, „Abgefüllt, Messung beenden“, Zeitpunkt optional, leer = jetzt). Dieselben Funktionen gibt es als JSON-API, z. B. mit `curl`:
 
 ```bash
 # Sud starten (Beginn = jetzt; optional "started_at": "2026-12-10T08:00:00Z")
@@ -162,26 +166,27 @@ RUST_LOG=debug cargo server      # ausführlicheres Logging
 
 ```mermaid
 flowchart LR
-    subgraph Keller["🏚️ Gärkeller (kein WLAN)"]
+    subgraph Keller["🏚️ Gärkeller: eigenes WLAN des Pi, ohne Internet"]
         S1["iSpindel<br/>(ESP8266)"]
         S2["spindel-sim<br/>(digitale iSpindel, Phase 0)"]
         subgraph Pi["Einplatinenrechner (Raspberry Pi)"]
-            AP["WLAN Access Point<br/>hostapd / NetworkManager"]
+            AP["WLAN Access Point<br/>2,4 GHz"]
             ING["ingest<br/>HTTP-Endpunkt (axum)"]
-            PROC["processing<br/>Kalibrierung · Filter · Kalman"]
-            DB[("SQLite<br/>(sqlx)")]
-            WEB["web<br/>Dashboard (Technik offen)"]
-            REP["report<br/>PDF (Technik offen)"]
+            DB[("SQLite<br/>Rohmessungen (sqlx)")]
+            PROC["processing<br/>Kalman · Rückwärtsglättung<br/>(bei jeder Abfrage)"]
+            WEB["web<br/>Dashboard (maud, SVG-Diagramme)"]
+            REP["report<br/>PDF (Typst)"]
         end
+        B["📱 Handy im Pi-WLAN"]
     end
 
     S1 -- "WLAN · HTTP POST JSON" --> AP --> ING
     S2 -. "localhost · HTTP POST JSON" .-> ING
-    ING --> PROC --> DB
-    DB --> WEB
-    DB --> REP
-    WEB -- "HTTP / Live-Updates" --> B["💻 Browser"]
-    Pi -. "optional: Ethernet / Powerline / LoRa" .-> UP["☁️ Server oben / Tailscale"]
+    ING --> DB --> PROC
+    PROC --> WEB
+    PROC --> REP
+    WEB -- "HTTP" --> B
+    REP -- "PDF-Download" --> B
 ```
 
 > Phase 0 läuft komplett auf dem MacBook: Die digitale iSpindel schickt ihre Daten an `localhost`, genau so, wie es später die echte Spindel über das Keller-WLAN tut. Das Hauptprogramm merkt keinen Unterschied.
@@ -195,10 +200,10 @@ Alles, was Simulator und Server identisch rechnen müssen (Payload-Format, Einhe
 | Gemeinsame Logik | `garwerk-core` (lib) | iSpindel-Payload, Einheiten (°P/SG), Kalibrierpolynom | Rust, serde | 🟢 Einheiten, Payload, Kalibrierung fertig |
 | Digitale iSpindel | `spindel-sim` (lib + bin) | Simuliert eine Gärung und sendet Messwerte | tokio, reqwest, rand | 🟢 fertig (Phase 0) |
 | Ingest | `garwerk::ingest` (lib + bin) | Messwerte per HTTP empfangen, validieren, Zeitstempel setzen | axum, tokio | 🟢 Empfang, Zeitstempel, Speichern |
-| Verarbeitung | `garwerk::processing` | Kalman-Filter, Ausreißer, abgeleitete Werte, Gärende-Erkennung | Rust | 🟡 Filter und abgeleitete Werte fertig, Gärende offen |
+| Verarbeitung | `garwerk::processing` | Kalman-Filter, Ausreißer, abgeleitete Werte | Rust | 🟢 fertig (Gärende wird nicht erkannt, nur der Hinweis „vor dem Abfüllen stabil“ in `display.rs`) |
 | Speicher | `garwerk::storage` | Messreihen und Sude speichern | sqlx + SQLite | 🟢 Rohmessungen und Sude |
-| Web | `garwerk::web` | JSON-API für Sude und Auswertung, Live-Dashboard | axum; Dashboard _offen_ | 🟡 API fertig, Dashboard offen |
-| Report | `garwerk::report` | Abschlussreport der Gärung | _offen_ | ⚪ offen |
+| Web | `garwerk::web` | Dashboard fürs Handy (Sude anlegen/beenden, Kennzahlen, Diagramme), JSON-API | axum, maud, eigene SVG-Diagramme (`garwerk::charts`) | 🟢 Dashboard mit Rückblick auf Tag n, JSON-API |
+| Report | `garwerk::report` | Gärbericht als PDF (Zwischen- und Endbericht) | Typst als Bibliothek | 🟢 eine Seite A4 |
 | Deployment | – | Pi einrichten, Binary cross-compilen und ausrollen | _offen_ | ⚪ offen |
 
 ## Hardware
@@ -231,7 +236,6 @@ Aufstellort: abgeschlossene Garage im Erdgeschoss, als Feierraum ausgebaut und h
 | microSD-Karte | Speicher | |
 | Netzteil | | |
 | **RTC-Modul DS3231** (I²C) + Knopfzelle | Uhrzeit ohne Internet | **nötig**, siehe unten; entfällt beim Raspberry Pi 5 (Uhr eingebaut, nur Pufferbatterie nötig) |
-| _optional:_ Powerline / LoRa-Module | Verbindung nach oben | siehe [Offene Fragen](#offene-fragen) |
 
 **Warum ein RTC-Modul:** Raspberry Pi (außer Pi 5) und die meisten Orange Pi haben keine batteriegepufferte Uhr. Mit Internet stellt das System die Uhr per NTP; im Keller ist der Pi aber sein eigener Access Point, ohne Internet. Nach jedem Stromausfall oder Neustart stimmt die Uhr dann nicht, und weil die iSpindel keinen Zeitstempel sendet, wären **alle Empfangszeiten falsch**: Diagramme, Gärdauer und Report kaputt.
 
@@ -261,6 +265,9 @@ Alle Versionen werden zentral in `[workspace.dependencies]` im Wurzel-[`Cargo.to
 | `thiserror` | Fehlertypen in Libraries | core, server |
 | `anyhow` | Fehlerbehandlung in den Binaries | sim, server |
 | `tracing`, `tracing-subscriber` | Logging | sim, server |
+| `maud` | HTML des Dashboards, direkt in Rust geschrieben (Escaping automatisch) | server |
+| `typst`, `typst-pdf`, `typst-layout`, `typst-as-lib` | Gärbericht als PDF, ohne Browser und ohne Installation | server |
+| `typst-assets` (Schriften) | im Programm eingebettete Schriften für den Bericht (der Pi hat kein Internet) | server |
 
 > Solange ein Crate noch nicht im Code verwendet wird, meldet Cargo `unused dependency`. Diese Warnungen verschwinden, sobald die Module implementiert sind.
 
@@ -302,7 +309,15 @@ Endpunkt im Server: `POST /api/ispindel`, Port 8080. In der echten iSpindel als 
 - Die iSpindel kann **kein** echtes Ad-hoc-Netz (IBSS). Sie ist ein normaler WLAN-Client.
 - Deshalb wird der Pi zum **Access Point**, unter Raspberry Pi OS z. B. mit `hostapd` + `dnsmasq` oder über NetworkManager.
 - Die Spindel wird im Konfigurationsmodus auf dieses WLAN und die Server-Adresse des Pi eingestellt.
-- _TODO: SSID, IP-Bereich und Port festlegen._
+- **Insel-Betrieb (entschieden):** Das WLAN des Pi ist ein eigener, abgeschotteter Kosmos, ohne Verbindung zum Hausnetz, zum Router oder ins Internet. Dashboard und PDF gibt es nur in der Nähe des Pi: Handy mit dem Pi-WLAN verbinden, Seite öffnen, PDF herunterladen. Kein Fernzugriff, daher auch keine Anmeldung.
+- **2,4 GHz:** Die iSpindel (ESP8266) kann nur 2,4 GHz, der Access Point muss dort funken.
+- **Ohne Fummelei für die Nutzer:**
+  - Feste Adresse des Pi im eigenen Netz und Server auf **Port 80**, damit die Adresse ohne `:8080` auskommt.
+  - **Zwei QR-Codes** zum Ausdrucken und an den Pi kleben: einer für das WLAN (Name + Passwort, Handy verbindet sich per Scan), einer für die Adresse der Seite. Danach „Zum Home-Bildschirm“, dann sieht es aus wie eine App.
+  - Der Pi braucht kein Internet; alles für die Seite (CSS, Schriften, Diagramme) steckt im Programm.
+  - _Auf echten Handys prüfen:_ Ein WLAN ohne Internet melden iPhone und Android als „Kein Internet“; Android fragt evtl., ob es verbunden bleiben soll, oder nutzt nebenbei mobile Daten. Die feste IP-Adresse des Pi sollte trotzdem erreichbar sein, ein Name wie `garwerk.local` auf manchen Android-Handys nicht. Darum steht im QR-Code die IP-Adresse.
+  - Kein „Captive Portal“ (Seite, die sich beim Verbinden von selbst öffnet): verlockend, aber das Mini-Fenster, das iPhones dafür öffnen, kann nach meinem Kenntnisstand keine Dateien herunterladen, also kein PDF. _Prüfen, falls wir es doch wollen._
+- _TODO: SSID, IP-Bereich, Passwort-Verwaltung und Einrichtung (NetworkManager-Hotspot oder hostapd + dnsmasq) festlegen, sobald der Pi da ist._
 
 ## Fachliches: Brau- und Messgrundlagen
 
@@ -316,7 +331,7 @@ _Wird beim Lernen ergänzt._
 - **Scheinbarer Vergärungsgrad:** `(OG − FG) / OG`, in °P gerechnet
 - **Alkohol (Näherung):** `ABV ≈ (OG − FG) × 131,25`, in SG gerechnet
 - **Gärphasen:** Anlauf (lag), stürmische Gärung, Nachgärung
-- **Gärende:** Dichte bleibt über mehrere Tage stabil. Kriterium TBD, z. B. weniger als 0,001 SG Änderung in 48–72 h.
+- **Gärende:** Dichte bleibt über mehrere Tage stabil. Wird nicht automatisch entschieden (die Brauer füllen nach Erfahrung ab, meist vor dem Gärende). Nur beim abgefüllten Sud steht ein Hinweis im Bericht, wenn der geglättete Extrakt vor dem Abfüllen mindestens 48 h um höchstens 0,2 °P (≈ 0,001 SG) schwankte, ohne Lücke über 6 h.
 - **Kalibrierung:** Polynom Winkel → Dichte, bestimmt über Messreihen mit Zuckerlösungen bekannter Dichte. Die Spindel rechnet damit selbst und sendet `gravity`; der Server übernimmt diesen Wert (siehe Decision Log)
 - **Messrauschen:** Bei starker Gärung rauscht die Spindel deutlich mehr als in Ruhe, weil CO₂-Bläschen sie bewegen. Das ist für die Filtereinstellung wichtig, siehe [Filter einstellen](#filter-einstellen)
 
@@ -439,16 +454,34 @@ Was die Abstimmung gezeigt hat:
   - [x] `garwerk`: abgeleitete Werte (Abbaurate, scheinbarer Vergärungsgrad, Alkohol, Temperaturglättung)
   - [x] Zwischenstand mitten in der Gärung: Vorwärts-Werte unabhängig von Sudende und Dauer (Tests)
   - [x] Rückwärtsglättung (RTS) für alle Diagramme, Unsicherheit der Rate; am Simulator geprüft (Genauigkeit, Nachbesserung am Rand, Unsicherheit)
-- [ ] **Phase 3:** Live-Dashboard (Frontend-Technik noch offen, vorher entscheiden)
+- [x] **Phase 3:** Live-Dashboard, serverseitig gerendert, PDF mit Typst (siehe [Decision Log](#entscheidungen-decision-log))
+  - Aufbau: axum + `maud` (HTML in Rust) + eine kleine eigene CSS-Datei (handytauglich, im Programm eingebaut) + eigenes SVG-Diagramm-Modul (dieselben Diagramme für Seite und PDF); ca. 20 Zeilen eigenes JavaScript zum Aktualisieren, keine Build-Kette fürs Frontend.
+  - [x] Seiten: Übersicht (laufende Sude als Karten, Spindeln mit Akku und „zuletzt gesehen“, fertige Sude), Sud-Seite (8 Kennzahlen, Diagramme Extrakt/Rate/Temperatur, Knopf „PDF-Bericht herunterladen“), **Sud anlegen und beenden per Formular** (Stammwürze mit Komma, Beginn optional, Fehler bleiben mit den Eingaben auf der Seite)
+  - [x] Gemeinsame Anzeige (`display.rs`): Seite und PDF zeigen dieselben Kennzahlen, Texte und Diagramme; Warnung „Spindel meldet sich nicht“ ab 3 Sendeintervallen Stille (nie „fertig“); Diagramme erst, wenn genug Messungen da sind; Rate „noch unsicher“ statt riesiger Spanne
+  - [x] PDF-Bericht (`report/`): eine Seite A4 (Test für 1, 4 und 21 Tage, mit langem Namen und Warnhinweis), Dateiname `Gaerbericht_<Name>_Tag<n>.pdf`, wird `inline` ausgeliefert (Handy zeigt es an, von dort teilen, drucken, speichern)
+  - [x] Einstellungen `[dashboard]`: Dauer des vorläufigen Randes, Aktualisierungsabstand
+  - [x] Am Simulator angesehen: Sud-Seite in Handybreite und PDF (gerendert und geprüft)
+  - [x] Auf echtem iPhone geprüft (Firefox, über den Hotspot des iPhones; in eduroam sperrt das Uni-Netz Geräte gegeneinander ab): Seite und PDF lesbar. Android und WLAN ohne Internet → Phase 5
+  - [x] Schrift des Berichts: Libertinus Serif, wie sie Typst mitbringt (entschieden, reicht)
+  - [x] Typst-Test (außerhalb des Repos, simuliertes Pils, 12 Tage, 1153 Punkte, 3 Diagramme): PDF in ca. 13–25 ms auf dem M3, 129 kB, Speicherbedarf ca. 29 MB. Programm mit Typst und 3 eingebetteten Schriften gestrippt ca. 37 MB (Server heute ca. 8 MB); Typst-Kompilierung einmalig ca. 2 min auf dem M3 (ca. 14 min CPU-Zeit), danach nur noch unser Code. Pi nicht gemessen: dort eher **auf dem Mac cross-kompilieren** als auf dem Pi bauen.
+  - Erkenntnisse aus dem Test, umgesetzt: Temperatur-Achse mit Mindestspanne (sonst sehen ±0,2 °C wie wilde Ausschläge aus), „vorläufig“ gestrichelt nur bei Extrakt und Rate (die Temperatur wird nicht nachgebessert), Unsicherheitsband der Rate dezent, Kennzahl-Kacheln ohne Zeilenumbruch.
   - Anforderung Diagramme: immer die **geglättete** Kurve (`*_smoothed_*`), Rohwerte höchstens als blasse Punkte; die letzten ca. 12 h als „vorläufig“ kennzeichnen (z. B. gestrichelt), Dauer einstellbar statt fest im Code; Abbaurate mit Unsicherheitsband. Ziel: Leser ohne Filter-Hintergrund (z. B. die Brauer, die die Berichte bekommen) sehen von Anfang an eine ruhige Kurve, die zum Endreport passt.
-  - [ ] **Rückblick auf vergangene Tage:** Der Nutzer wählt einen Tag des Suds (z. B. „Stand an Tag 2“, auch wenn heute Tag 5 ist) und bekommt die Zusammenfassung zu diesem Zeitpunkt: Extrakt, Abbaurate, Vergärungsgrad, Alkohol, Temperatur, so wie sie damals live zu sehen waren. Zusätzlich eine **Tagesübersicht Tag 1 bis n** (eine Zeile pro Tag), aus der man einzelne Tage oder einen Bereich „von Tag 1 bis …“ abruft.
+  - [x] **Gärtage = Kalendertage** (entschieden): Tag 1 ist der Tag des Anstellens bis Mitternacht, um 00:00 beginnt Tag 2. Stand am Ende eines Tages = letzte Messung vor Mitternacht. Gärtag-Kachel, Tag-Achse der Diagramme (Trennlinie um Mitternacht, Beschriftung in der Tagesmitte), Dateiname und Rückblick zählen alle so. Folge: Tag 1 ist oft kurz (abends angestellt = wenige Messungen), das ist so gewollt. **Die Zeitzone des Pi muss stimmen** (`timedatectl set-timezone Europe/Berlin`).
+  - [x] **Rückblick auf vergangene Tage:** Der Nutzer wählt einen Tag des Suds (z. B. „Stand an Tag 2“, auch wenn heute Tag 5 ist) und bekommt die Zusammenfassung zu diesem Zeitpunkt: Extrakt, Abbaurate, Vergärungsgrad, Alkohol, Temperatur, so wie sie damals live zu sehen waren. Zusätzlich eine **Tagesübersicht Tag 1 bis n** (eine Zeile pro Tag), aus der man einzelne Tage oder einen Bereich „von Tag 1 bis …“ abruft.
     - Grundlage ist schon da: Der Filter rechnet nur vorwärts, der Stand an Tag n ändert sich später nicht (Tests in `processing/mod.rs`); jeder Punkt in `points` enthält den damaligen Stand.
     - Diagramm des Rückblicks: geglättete Auswertung aller Messungen bis zu diesem Tag (wie ein Zwischenbericht damals).
-    - Offen: Tag-Definition (Tag 1 = erste 24 h ab Sudbeginn, oder Kalendertage in Ortszeit?), Stichzeitpunkt pro Tag (Tagesende, letzte Messung des Tages?), API-Form (z. B. `GET /api/batches/{id}?until=…` und `GET /api/batches/{id}/days`), Darstellung im Dashboard (Tag-Auswahl, Bereichswahl, Tabelle neben dem Diagramm).
-- [ ] **Phase 4:** Gärende-Erkennung, Benachrichtigung, PDF-Report (Technik noch offen)
+    - Umgesetzt: Tabelle „Tag für Tag“ auf der Sud-Seite (Extrakt, Vergärungsgrad, Abbau an dem Tag, mittlere Temperatur; Tage ohne Messung stehen mit „keine Messung“ drin). Antippen öffnet `/sud/{id}/tag/{n}`: Kennzahlen und Diagramme aus allen Messungen bis Mitternacht, wie ein Zwischenbericht damals, mit Blättern zum Vortag/Folgetag und eigenem PDF (`/sud/{id}/tag/{n}/bericht.pdf`, `Gaerbericht_<Name>_Tag<n>.pdf`). Der laufende Tag führt zum aktuellen Stand.
+    - Noch nicht: dieselbe Abfrage als JSON-API (bisher nicht gebraucht).
+- [x] **Phase 4:** Abfüllen und Gärende im Bericht (keine Benachrichtigungen, entschieden 2026-12-11)
+  - Praxis: Entschieden wird nach Gefühl und Erfahrung, nicht nach den Daten. Meist wird vor dem Gärende mit etwas Zucker in Flaschen gefüllt (Nachgärung in der Flasche für natürliche Kohlensäure). Ein echtes Gärende im Gärbehälter ist also die Ausnahme.
+  - [x] Knopf „Abgefüllt, Messung beenden“ mit optionalem Zeitpunkt (leer = jetzt; für den Fall, dass die Spindel schon früher aus dem Bier kam). Zeitpunkt in der Zukunft oder vor dem Anstellen wird abgelehnt.
+  - [x] Endbericht zeigt das Abfüllen: Kopfzeile „angestellt … · abgefüllt …“, Kachel „Beim Abfüllen“ (Extrakt), Gärdauer „bis zum Abfüllen“; Übersicht hat den Abschnitt „Abgefüllt“.
+  - [x] Hinweis „Der Extrakt war vor dem Abfüllen x Tage lang stabil“ nur, wenn es stimmt (Kriterium siehe [Gärende](#fachliches-brau--und-messgrundlagen)); sonst steht nichts da, keine Wertung. Mit dem Simulator geprüft (Altbier, 9 Tage: 3,3 Tage stabil, Bericht weiter eine Seite).
+  - Bewusst nicht: CO₂-/Zuckerrechner fürs Abfüllen. Die Brauer rechnen und entscheiden selbst, das Programm zeigt nur unterstützende Infos.
   - Anforderung Gärende: nur aus **Messungen** schließen (Extrakt über z. B. 48–72 h stabil, Rate ≈ 0), nie daraus, dass keine Daten mehr kommen. Lücken zählen nicht als „stabil“. Ist die letzte Messung zu alt, heißt der Zustand „Spindel meldet sich nicht“ (Akku, WLAN), nicht „fertig“. Keine Annahme über die Mindest- oder Gesamtdauer eines Suds.
   - Anforderung Report: Zwischenberichte (Tag 1, Tag 2, …) müssen jederzeit möglich sein, auch rückblickend (nutzt den Rückblick aus Phase 3). Zwischen- und Endbericht nutzen dieselbe geglättete Darstellung; der Zwischenbericht kennzeichnet seinen vorläufigen rechten Rand.
 - [ ] **Phase 5:** Hardware: echte iSpindel, Pi als Access Point mit RTC-Modul, Cross-Compile und Deployment (systemd-Dienst, Konfiguration in `/etc/garwerk/`)
+  - [ ] Auf dem Pi prüfen: Seite und PDF im Insel-WLAN ohne Internet (iPhone und Android), Zeit für ein PDF auf dem Pi messen
   - [ ] **Sobald die Spindel da ist: Datenerhebung im Wasser, Filtereinstellungen an die genutzte Spindel anpassen** (Ablauf: [Filter einstellen](#filter-einstellen))
   - [ ] Nach den ersten echten Suden prüfen: Hängt das Messrauschen stark von der Gäraktivität ab? Falls ja, Messrauschen im Filter abhängig von der Abbaurate machen (bisher fester Wert)
   - [ ] SD-Karte schonen: „High Endurance“-Karte, journald im RAM bzw. begrenzt, kein Swap, regelmäßige Sicherung der Datenbank
@@ -464,7 +497,7 @@ Was die Abstimmung gezeigt hat:
 | 2026-12-04 | **sqlx** mit SQLite (`sqlite-bundled`) | async, Migrationen eingebaut; gebündeltes SQLite erspart eine System-Bibliothek auf dem Pi |
 | 2026-12-04 | **reqwest ohne TLS** im Simulator | die iSpindel spricht reines HTTP; weniger Abhängigkeiten, einfacheres Cross-Compile |
 | 2026-12-04 | **chrono** für Zeitstempel | wird direkt von sqlx unterstützt |
-| 2026-12-04 | Web-Frontend und PDF-Generierung **vertagt** | wird vor Phase 3 bzw. 4 entschieden |
+| 2026-12-04 | Web-Frontend und PDF-Generierung **vertagt** | wird vor Phase 3 bzw. 4 entschieden (entschieden am 2026-12-10, s. u.) |
 | 2026-12-06 | **°Plato** als interne Recheneinheit und primäre Anzeige (Diagramme, Report); SG nur ergänzend | manuell wird in °P gemessen; Vergärungsgrad wird in °P gerechnet |
 | 2026-12-06 | `spindel-sim` und `garwerk` als **lib + bin** | Logik testbar, `main.rs` bleibt schlanker Einstiegspunkt |
 | 2026-12-06 | Sudtemperatur über **Wärmebilanz**: Gärungswärme ∝ Abbaurate und Volumen, Wärmeaustausch mit dem Keller, **Regler mit Kühlen und Heizen** (Eintauchkühler + Heizdecke, Schaltlogik wie STC-1000/Inkbird); Raumtemperatur konstant, keine Rückkopplung auf die Gärung | bildet die echte Anlage (190 L Milchtank, Milchkühler, Heizdecke, Hobby-Regler) ab; schnellere Gärung erzeugt automatisch mehr Wärme |
@@ -484,22 +517,31 @@ Was die Abstimmung gezeigt hat:
 | 2026-12-10 | Gefilterte Werte **nicht speichern**, bei jeder Abfrage neu rechnen | Rechenzeit ist reichlich da (Sud mit 2300 Messungen: ca. 70 µs auf einem Apple M3, auf dem Pi grob geschätzt wenige Millisekunden, noch nicht gemessen); spart Schreibzugriffe auf die SD-Karte und hält die Datenbank einfach (nur Rohdaten, keine zweite Tabelle, die dazu passen muss); geänderte Einstellwerte gelten sofort für alle Sude |
 | 2026-12-10 | **Filter-Einstellwerte nur in der Konfiguration** (`[filter]`, pro Spindel überschreibbar), nie im Code; Standardwerte robust über viele Simulator-Szenarien gewählt, nicht optimal für eines | die Werte müssen mit der echten Spindel ohnehin angepasst werden (Wassermessung, erster Sud) |
 | 2026-12-10 | **Rückwärtsglättung (RTS) für alle Diagramme**, auch live und in Zwischenberichten; Zahlen „jetzt“ und Stand an Tag n bleiben vorwärts gefiltert | die Leser der Berichte (Brauer ohne Filter-Hintergrund) sollen von Anfang an eine ruhige Kurve sehen, die zum Endreport passt, statt einer zappeligen Rate. Regression auf den Kalman-Werten und kleineres `rate_change_sd` gemessen und verworfen: glätten auch, hinken aber hinterher (Höhepunkt bis ca. 14 h zu spät bzw. träge bei schnellen Gärungen). Preis: der rechte Rand (ca. 12 h) ist vorläufig |
-| 2026-12-10 | Sud- und Auswertungs-**API als JSON** unter `/api/batches` | das Dashboard (Phase 3) nutzt dieselben Endpunkte; bis dahin reicht `curl` |
+| 2026-12-10 | **Insel-Betrieb:** Pi spannt ein eigenes, abgeschottetes WLAN auf; kein Hausnetz, kein Internet, kein Fernzugriff | im Keller ist kein brauchbares WLAN; Dashboard und PDF werden vor Ort per Handy abgerufen; ohne Verbindung nach außen keine Anmeldung und keine Angriffsfläche |
+| 2026-12-10 | **Dashboard serverseitig gerendert** (axum + `maud` + eigene kleine CSS-Datei statt des zuerst geplanten Pico CSS + eigenes SVG-Diagramm-Modul), kein WebAssembly-Framework, keine Diagramm-Bibliothek in JavaScript | wenig Webtechnik, keine Frontend-Build-Kette; Nutzer vorwiegend am Handy; dieselben SVG-Diagramme für Seite und PDF statt zweier Implementierungen |
+| 2026-12-10 | **PDF mit Typst als Bibliothek** (`typst-as-lib`), erzeugt auf dem Server, Knopf „PDF herunterladen“ | „Drucken als PDF“ im Handy-Browser ist für Nicht-Techniker zu umständlich und sieht je nach Browser anders aus; Typst ist reines Rust, bindet SVG direkt ein, Schriften im Programm. Chromium auf dem Pi verworfen (groß, langsam). Preis: größeres Programm (ca. 37 MB) und längere erste Kompilierung, im Test gemessen |
+| 2026-12-10 | Sud- und Auswertungs-**API als JSON** unter `/api/batches` | für `curl` und eigene Auswertungen; das Dashboard liest dieselben Daten direkt im Server (gemeinsame Anzeige in `display.rs`) |
+| 2026-12-11 | **„Sud beenden“ heißt „Abgefüllt“**; Hinweis auf stabilen Extrakt nur im abgefüllten Sud, kein CO₂-Rechner | so wird in der Praxis gearbeitet (Abfüllen vor dem Gärende, Nachgärung in der Flasche); die Brauer wollen selbst entscheiden und rechnen |
+| 2026-12-11 | **Keine Benachrichtigungen**, keine automatische Entscheidung über das Gärende | die Brauer entscheiden nach Gefühl und Erfahrung, meist wird vor dem Gärende abgefüllt; im Insel-WLAN ohne Internet gingen Push oder Mail ohnehin nicht |
+| 2026-12-11 | **Gärtage sind Kalendertage** (Wechsel um Mitternacht, Ortszeit), nicht 24-Stunden-Abschnitte ab Anstellen | für Menschen intuitiver („Tag 2 ist Samstag“); dass Tag 1 dann oft kurz ist, wird in Kauf genommen. Gilt überall gleich: Kachel, Diagramm-Achse, Tagesübersicht, Rückblick, Dateiname |
+| 2026-12-11 | Bericht-Schrift: **Libertinus Serif aus Typst** | reicht, keine zusätzliche Schriftdatei im Repo |
+| 2026-12-10 | **Eigene CSS-Datei statt Pico CSS** | es werden nur Kacheln, Karten, Knöpfe und ein Formular gebraucht (ca. 100 Zeilen); Pico hätte eine zusätzliche Datei zum Herunterladen und Pflegen bedeutet |
+| 2026-12-10 | **PDF wird `inline` ausgeliefert**, nicht als Download erzwungen | iPhone zeigt es an (von dort teilen, drucken, in Dateien sichern), Android lädt es herunter; beides ohne Umwege |
 
 ## Offene Fragen
 
 - [ ] Welcher Einplatinenrechner? Raspberry Pi (Zero 2 W / 4 / 5) oder Orange Pi (Stromverbrauch, Preis, RTC eingebaut?)
 - [x] ~~Welche Rust-Module für welche Aufgaben?~~ → siehe [Decision Log](#entscheidungen-decision-log)
 - [x] ~~Monorepo oder getrennte Projekte?~~ → Cargo-Workspace
-- [ ] Wie kommen die Daten aus dem Keller: nur lokal, Kabel/Powerline oder LoRa?
+- [x] ~~Wie kommen die Daten aus dem Keller?~~ → nur lokal, eigenes WLAN des Pi, siehe [Netzwerk im Keller](#netzwerk-im-keller)
 - [x] ~~Gravity in °P oder SG als interne Einheit?~~ → °P, siehe [Decision Log](#entscheidungen-decision-log)
-- [ ] Kriterium für das Gärende?
+- [x] ~~Kriterium für das Gärende?~~ → keine automatische Entscheidung, nur Hinweis im Endbericht, siehe [Gärende](#fachliches-brau--und-messgrundlagen)
 - [ ] Reale Werte für die Temperatursimulation: Kühlleistung Alfa-Laval MK 403 L (Typenschild), Leistung der Heizdecke, Reglermodell/Schaltdifferenz; Raumtemperatur im Sommer/Winter (nicht kritisch, Kurve reicht vorerst)
 - [x] ~~Zeitstempel im Zeitraffer~~ → Zusatzfeld `sim_time`, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Echte Kalibrierformel der eigenen Spindel (sobald gebaut); bis dahin Beispielformel aus dem iSpindel-Portal
 - [ ] Echte Rauschwerte: Streuung des Winkels in Ruhe und bei starker Gärung (Wassermessung + erster Sud, siehe [Filter einstellen](#filter-einstellen))
-- [ ] Web-Frontend: serverseitig gerendert (z. B. Templates + htmx + JS-Charts) oder WebAssembly?
-- [ ] PDF-Report: womit? (z. B. Typst)
+- [x] ~~Web-Frontend~~ → serverseitig gerendert mit `maud`, Diagramme als SVG vom Server, siehe [Decision Log](#entscheidungen-decision-log)
+- [x] ~~PDF-Report: womit?~~ → Typst als Bibliothek, siehe [Decision Log](#entscheidungen-decision-log)
 - [ ] Cross-Compile-Werkzeug für den Pi (`cross`, `cargo-zigbuild`, …)?
 - [ ] _…_
 
@@ -551,6 +593,8 @@ iSpindel/
             ├── ingest/           # HTTP-Endpunkt (axum)
             ├── processing/       # Auswertung; kalman.rs: Filter mit Ausreißer-Erkennung
             ├── storage/          # SQLite (sqlx); batches.rs: Sude
-            ├── web/              # JSON-API (Sude, Auswertung), später Dashboard
-            └── report/           # PDF-Report
+            ├── display.rs        # Kennzahlen, Texte, Diagramm-Daten für Seite und PDF
+            ├── charts.rs         # SVG-Liniendiagramme (Seite und PDF)
+            ├── web/              # dashboard.rs: Seiten (maud), api.rs: JSON-API, assets/: CSS, JS
+            └── report/           # Gärbericht als PDF (Typst); bericht.typ: Vorlage
 ```
